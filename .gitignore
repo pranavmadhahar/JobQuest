@@ -1,0 +1,24 @@
+# Private configuration
+config/local/
+.env
+.env.*
+!.env.example
+
+# Credentials and sensitive data
+credentials/
+secrets/
+*.pem
+*.key
+token.json
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
