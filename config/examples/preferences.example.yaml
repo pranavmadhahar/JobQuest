@@ -1,0 +1,72 @@
+# JobQuest — Search and Discovery Preferences
+# Copy to config/local/preferences.yaml
+
+schema_version: 1
+
+job_search:
+  target_roles: []
+
+  skills:
+    required: []
+    preferred: []
+    excluded: []
+
+  locations:
+    preferred: []
+    excluded: []
+
+  work_arrangements:
+    remote: true
+    hybrid: true
+    onsite: true
+
+  employment_types:
+    - full_time
+
+  experience:
+    minimum_years: null
+    maximum_years: null
+    include_fresher_roles: true
+
+  industries:
+    preferred: []
+    excluded: []
+
+  compensation:
+    minimum: null
+    currency: null
+
+discovery:
+  configured_search:
+    enabled: true
+
+  resume_driven:
+    enabled: true
+    discover_adjacent_roles: true
+    discover_unfamiliar_titles: true
+    identify_transferable_skills: true
+
+  market_research:
+    enabled: true
+    research_employer_demand: true
+    identify_recurring_skill_requirements: true
+    identify_emerging_opportunities: true
+
+  career_exploration:
+    enabled: true
+    consider_career_transitions: true
+    identify_development_opportunities: true
+
+evaluation:
+  relevance_over_quantity: true
+  require_evidence: true
+  distinguish_mandatory_and_preferred: true
+  assess_equivalent_experience: true
+  explain_skill_gaps: true
+  disclose_uncertainty: true
+
+reporting:
+  include_fresher_friendly: true
+  include_experience_based: true
+  include_alternative_profiles: true
+  include_resume_intelligence: true

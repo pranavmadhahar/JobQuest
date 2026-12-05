@@ -1,0 +1,33 @@
+# JobQuest — Candidate Profile
+# Copy to config/local/candidate.yaml
+# Contains private candidate information. Do not commit the local copy.
+
+schema_version: 1
+
+candidate:
+  name: ""
+
+  resume:
+    provider: google_drive
+    file_id: ""
+    format: ""  # google_doc, pdf, docx, etc.
+
+  professional_context:
+    current_role: ""
+    career_stage: ""  # fresher, entry_level, experienced, career_changer
+    total_professional_experience_years: null
+
+  supplementary_information:
+    # Include relevant information not adequately represented in the resume.
+    skills: []
+    projects: []
+    internships: []
+    certifications: []
+    achievements: []
+
+  career_interests:
+    industries: []
+    domains: []
+    roles: []
+
+  additional_notes: ""
