@@ -158,9 +158,14 @@ reporting:
     job_desc: true
     jd_src: true
     company_site: true
+    company_reviewed: true
     info_src: true
     eval_src: true
     eval_status: true
+    posted_date: true
+    discovered_date: true
+    deadline: true
+    last_verified: true
 
   explain:
     suitability: true
