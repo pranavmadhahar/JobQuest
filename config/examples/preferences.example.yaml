@@ -1,5 +1,6 @@
 # JobQuest — Search and Discovery Preferences
 # Copy to config/local/preferences.yaml
+# Contains personal preferences. Do not commit the local copy.
 
 schema_version: 1
 
@@ -26,7 +27,11 @@ job_search:
   experience:
     minimum_years: null
     maximum_years: null
+
+    # These are search preferences, not automatic rejection rules.
     include_fresher_roles: true
+    include_experienced_roles: true
+    assess_equivalent_experience: true
 
   industries:
     preferred: []
@@ -34,7 +39,11 @@ job_search:
 
   compensation:
     minimum: null
-    currency: null
+    maximum: null
+    currency: ""
+
+  additional_requirements: []
+
 
 discovery:
   configured_search:
@@ -54,19 +63,109 @@ discovery:
 
   career_exploration:
     enabled: true
+
+    interests: []
+    possible_directions: []
+    industries_to_explore: []
+
     consider_career_transitions: true
     identify_development_opportunities: true
+    discover_unconventional_roles: true
+
+    # Additional natural-language context about career aspirations.
+    additional_context: ""
+
 
 evaluation:
   relevance_over_quantity: true
   require_evidence: true
   distinguish_mandatory_and_preferred: true
   assess_equivalent_experience: true
+  assess_transferable_skills: true
+  evaluate_project_based_experience: true
+  consider_career_gaps_in_context: true
   explain_skill_gaps: true
   disclose_uncertainty: true
 
+  # Never assume a requirement is negotiable without supporting evidence.
+  do_not_assume_requirement_flexibility: true
+
+  job_description_analysis:
+    enabled: true
+    extract_explicit_requirements: true
+    infer_implicit_requirements: true
+    identify_responsibilities: true
+    identify_technical_skills: true
+    identify_qualifications: true
+    identify_experience_expectations: true
+    identify_seniority: true
+    classify_mandatory_preferred_desirable: true
+
+    fallback:
+      # When the listing does not contain a complete job description.
+      visit_linked_company_website: true
+      gather_available_role_information: true
+      distinguish_company_information_from_job_description: true
+      evaluate_with_available_listing_details: true
+      disclose_missing_information: true
+
+  candidate_matching:
+    compare_against_full_resume: true
+    compare_against_professional_history: true
+    compare_against_technical_skills: true
+    compare_against_projects: true
+    compare_against_education: true
+    compare_against_certifications: true
+    evaluate_transferable_experience: true
+    distinguish_professional_and_project_experience: true
+    identify_matching_requirements: true
+    identify_partial_matches: true
+    identify_missing_evidence: true
+
+  suitability:
+    assess_technical_alignment: true
+    assess_experience_alignment: true
+    assess_responsibility_alignment: true
+    assess_qualification_alignment: true
+    assess_employer_flexibility: true
+    assess_career_transition_distance: true
+    explain_recommendation: true
+    disclose_uncertainty: true
+
+
 reporting:
+  include_configured_matches: true
+  include_resume_driven_discoveries: true
+  include_alternative_profiles: true
+  include_career_transition_opportunities: true
   include_fresher_friendly: true
   include_experience_based: true
-  include_alternative_profiles: true
+  include_employer_research: true
   include_resume_intelligence: true
+
+  job_evaluation_sources:
+    record_job_description_availability: true
+    record_job_description_source: true
+    record_company_website_review: true
+    record_information_source_urls: true
+    record_evaluation_basis: true
+    record_assessment_completeness: true
+
+  # Fields to maintain in the Google Sheets job tracker.
+  google_sheets:
+    listing_src: true
+    company: true
+    job_desc: true
+    jd_src: true
+    company_site: true
+    info_src: true
+    eval_src: true
+    eval_status: true
+
+  explain:
+    suitability: true
+    matching_evidence: true
+    unmet_requirements: true
+    transferable_skills: true
+    career_transition_distance: true
+    uncertainties: true

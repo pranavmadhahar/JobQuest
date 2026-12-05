@@ -12,22 +12,61 @@ candidate:
     file_id: ""
     format: ""  # google_doc, pdf, docx, etc.
 
-  professional_context:
-    current_role: ""
-    career_stage: ""  # fresher, entry_level, experienced, career_changer
-    total_professional_experience_years: null
+  background:
+    education:
+      - qualification: ""
+        field_of_study: ""
+        institution: ""
+        start_date: ""
+        end_date: ""
+
+    professional_history:
+      - organization: ""
+        role: ""
+        industry: ""
+        function: ""
+        employment_type: ""  # full_time, part_time, contract, entrepreneurial
+        start_date: ""
+        end_date: ""
+        responsibilities: []
+        achievements: []
+
+    career_gaps:
+      - start_date: ""
+        end_date: ""
+        reason: ""  # optional; personal, family, education, career transition, etc.
+        activities: []  # projects, upskilling, certifications, entrepreneurship, etc.
+        additional_context: ""
+
+  technical_capabilities:
+    skills: []
+
+    projects:
+      - name: ""
+        description: ""
+        role: ""
+        technologies: []
+        contributions: []
+        start_date: ""
+        end_date: ""
+        url: ""
+
+    certifications:
+      - name: ""
+        issuer: ""
+        date: ""
+        url: ""
 
   supplementary_information:
     # Include relevant information not adequately represented in the resume.
-    skills: []
-    projects: []
     internships: []
-    certifications: []
     achievements: []
+    transferable_skills: []
+    additional_experience: []
 
   career_interests:
     industries: []
     domains: []
     roles: []
 
-  additional_notes: ""
+  additional_context: ""
