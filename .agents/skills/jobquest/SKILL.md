@@ -94,7 +94,9 @@ Use relevant public employment sources and preserve original listing information
 
 Discovery should be broad enough to identify potentially relevant opportunities without treating every collected listing as a recommendation.
 
-Follow `references/opportunity-discovery.md`.
+Follow `references/discovery-workflow.md` for the end-to-end execution sequence.
+
+Follow `references/opportunity-discovery.md` for discovery methods, dimensions and source-handling rules.
 
 ### Step 3 — Analyse job information
 
@@ -213,6 +215,7 @@ Follow `references/reporting.md`.
 Use these documents as the authoritative detailed procedures for their respective areas:
 
 - `references/configuration.md` — Configuration loading, validation and interpretation.
+- `references/discovery-workflow.md` — End-to-end execution sequence for discovery, collection, evaluation and curation.
 - `references/opportunity-discovery.md` — Discovery dimensions, sources and opportunity collection.
 - `references/job-evaluation.md` — Requirement analysis, candidate matching and suitability.
 - `references/employer-research.md` — Focused employer research and flexibility evidence.
