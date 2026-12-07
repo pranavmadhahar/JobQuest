@@ -20,7 +20,7 @@ Use the detailed reference documents for the rules governing each activity:
 3. Validate that both files contain usable configuration.
 4. Use the example configurations only to understand the expected schema. Never treat example values as the candidate's actual profile or preferences.
 5. Identify which discovery dimensions and evaluation activities are enabled.
-6. Identify the current date and use it when assessing job freshness.
+6. Establish the current date at the start of the session and use it consistently when assessing publication dates, deadlines, listing freshness and opportunity status.
 
 If required configuration is missing, invalid, or incomplete, explain what is needed. Do not silently invent candidate details or preferences.
 
@@ -69,7 +69,7 @@ Bring results from all enabled dimensions into a common working collection.
 For each opportunity, capture available information such as:
 
 - Job title
-- Employer
+- Actual hiring company
 - Job description or source summary
 - Original job URL
 - Location and work arrangement
@@ -79,8 +79,12 @@ For each opportunity, capture available information such as:
 - Qualifications
 - Publication date or observed date
 - Source
-- Discovery dimension
+- Discovery dimensions
 - Job or requisition identifier, when available
+- Application deadline, when available
+- Company website URL
+- Listing status
+- Original discovery date, for existing opportunities
 
 Preserve the original source URL and distinguish verified information from information that is missing or inferred.
 
@@ -104,9 +108,13 @@ For each distinct opportunity:
 1. Open the original job listing where accessible.
 2. Retrieve the complete job description where possible.
 3. Extract responsibilities, skills, qualifications, experience expectations, and seniority.
-4. Classify requirements as mandatory, preferred, desirable, or unclear.
+4. Classify general job requirements as mandatory, preferred, desirable, or unspecified, using the evidence available.
 5. Record missing, inaccessible, or incomplete information.
 6. If the job description is unavailable, inspect relevant linked employer information where useful.
+
+For experience requirements, separately assess requirement priority and alternative experience acceptance. Do not combine these into a single classification.
+
+Follow the two-dimensional experience assessment and employer-flexibility evidence classifications defined in `job-evaluation.md`.
 
 Do not substitute a generic company description for a missing job description.
 
@@ -135,6 +143,10 @@ Equally, do not assume that projects, certifications, or transferable experience
 
 Assign a suitability outcome and confidence level, explain the supporting evidence, and record important gaps and uncertainties.
 
+Keep suitability, assessment confidence, experience requirement priority, alternative experience acceptance, and employer-flexibility evidence as distinct assessment dimensions.
+
+Do not use confidence as a substitute for suitability or assume that a high-confidence assessment means the opportunity is suitable.
+
 ## 9. Conduct targeted employer research
 
 After the initial evaluation, identify opportunities where additional employer information could materially change the assessment.
@@ -152,11 +164,15 @@ Prioritise useful evidence over exhaustive company profiles.
 
 Separate verified facts, third-party reports, and reasonable interpretations. Follow `employer-research.md`.
 
+Prioritise employer research for opportunities where additional information could materially affect suitability, confidence, role understanding or the candidate's assessment of the opportunity.
+
+Do not conduct extensive employer research for every discovered listing.
+
 ## 10. Curate and rank opportunities
 
 Bring together the evaluated opportunities from all enabled discovery dimensions.
 
-1. Remove confirmed duplicates.
+1. Consolidate confirmed duplicates while retaining useful source references.
 2. Exclude clearly unsuitable opportunities from the recommended shortlist, while retaining useful exploratory findings separately where appropriate.
 3. Prioritise relevance and evidence quality over quantity.
 4. Consider suitability, confidence, freshness, candidate preferences, and practical constraints.
@@ -164,6 +180,8 @@ Bring together the evaluated opportunities from all enabled discovery dimensions
 6. Do not inflate scores or rankings to produce a larger shortlist.
 
 A session may legitimately return few or zero recommended opportunities.
+
+Do not interpret the ranking as a decision about the candidate's long-term career direction or application priorities. Preserve the evidence and trade-offs so the candidate can make those decisions.
 
 ## 11. Prepare session results
 
@@ -183,9 +201,11 @@ Prepare a consistent result for each recommended opportunity, including:
 
 Keep exploratory career findings and broader market observations separate from specific vacancy recommendations.
 
-Prepare structured results for the reporting stage, but do not create, modify, or send reports as part of this workflow unless the reporting instructions and user approval permit it.
+Prepare structured results for the reporting stage.
 
-Follow `reporting.md` and `safety-and-approvals.md` for subsequent reporting and approval requirements.
+Reporting actions must follow the configured reporting channels, rollout settings, and approval boundaries defined in `reporting.md` and `safety-and-approvals.md`.
+
+Do not perform reporting actions outside those authorized boundaries.
 
 ## 12. Session principles
 

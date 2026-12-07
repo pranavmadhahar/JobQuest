@@ -1,268 +1,282 @@
 # JobQuest — Resume Intelligence
 
-## 1. Purpose
+## 1. Purpose and operating boundary
 
-Analyze the candidate's resume to identify meaningful improvements in how their genuine experience, capabilities and achievements are represented.
+Resume Intelligence analyses how the candidate's genuine experience, capabilities and achievements are represented. It produces evidence-based recommendations to improve clarity, relevance, structure and applicant-tracking-system (ATS) readability.
+
+It is advisory and read-only in the first version. It does not search for jobs, replace JobQuest's discovery or job-evaluation logic, decide whether a candidate should apply, or modify the original resume.
 
 Use evidence from:
 
-- The candidate's existing resume.
-- Structured candidate background.
-- Evaluated job opportunities.
-- Recurring requirements across relevant opportunities.
-- Relevant market and employer information.
+- The original resume referenced by `config/local/candidate.yaml`.
+- The structured candidate profile and other candidate-supplied information.
+- Configured preferences and career interests.
+- Relevant evaluated job opportunities and their job descriptions.
+- Recurring requirements across suitable evaluated opportunities.
+- Relevant employer or market sources already gathered through the JobQuest workflow.
 
-The objective is to improve the clarity, relevance and effectiveness of the candidate's resume without inventing experience, credentials or achievements.
+The goal is to improve how genuine evidence is communicated, not to manufacture a stronger-looking career history. Quality, accuracy and candidate control take precedence over keyword coverage or the number of recommendations.
 
-Resume intelligence is an advisory process by default. It does not authorise automatic changes to the original resume.
+## 2. Inputs and source handling
 
-## 2. Resume as the source of truth
+### 2.1 Required inputs
 
-The candidate's Google Drive resume is the primary career document.
+Before analysing:
 
-Use the candidate configuration to locate and identify the resume.
+1. Load and validate `config/local/candidate.yaml` and `config/local/preferences.yaml`, using `config/examples/` only as schema references.
+2. Locate and read the original resume using its configured provider and file identifier. Confirm that the intended source is accessible. If it cannot be read, state that it was not reviewed; do not imply otherwise.
+3. Read the candidate profile and relevant candidate-supplied context. Treat these as supplementary to, not replacements for, the original resume.
+4. Use relevant evaluated opportunities and their job descriptions only when available. Do not use unreviewed discovery results as recommendations or ATS targets.
+5. Respect configured reporting and discovery settings. Career interests guide relevance; they are not proof of skill and are not strict role boundaries.
 
-Read the resume and consider it alongside the supplementary candidate information.
+Record which sources were actually consulted. Preserve source references, document section or location, and dates where available. Do not expose private candidate information to unrelated services.
 
-Do not assume that the resume is a complete record of everything the candidate has done. Candidate configuration and additional information supplied directly by the candidate may provide relevant context.
+### 2.2 Source precedence and conflicts
 
-Distinguish information explicitly documented in the resume from supplementary information that has not yet been incorporated.
+The original resume is the primary record of what the resume currently says. The candidate profile and direct candidate statements can supply additional information not present in it. Evaluated job descriptions describe employer expectations; they are not evidence that the candidate possesses a requirement.
 
-Do not modify the original resume during ordinary job discovery or evaluation.
+When resume content, the candidate profile or another source conflicts:
 
-## 3. Analyse resume content
+- Record the conflicting statements and their sources.
+- Do not silently choose a version or merge them into a stronger claim.
+- Mark affected claims `awaiting_confirmation` when clarification could affect a recommendation.
+- Ask the candidate when the conflict materially affects proposed wording or the analysis.
 
-Understand the resume's existing structure and content, including:
+An empty field, missing resume section or unavailable source is not negative evidence. Never infer that the candidate lacks a capability or experience solely because it is not documented in the resume.
 
-- Professional summary.
-- Employment history.
-- Responsibilities.
-- Achievements.
-- Education.
-- Technical and professional skills.
-- Projects.
-- Certifications and training.
-- Additional experience.
+## 3. Evidence classification and provenance
 
-Evaluate whether the resume communicates the candidate's actual capabilities and relevant experience clearly.
+Evidence classifications describe the source and status of a claim, not the candidate's proficiency. Do not use a classification as a skill level, suitability rating or quality score.
 
-Identify information that is:
+Use these exact classification labels:
 
-- Clearly demonstrated.
-- Present but insufficiently explained.
-- Underrepresented.
-- Repetitive or unnecessarily detailed.
-- Ambiguous or difficult to interpret.
-- Missing despite being supported by other candidate-provided evidence.
+- `directly_documented` — the claim is explicitly stated in the original resume. This means the resume states it; it does not independently verify that the claim is true.
+- `candidate_supplemented` — the candidate supplied the information separately, and it is not documented in the resume.
+- `project_demonstrated` — the claim is tied to a named technical or other project. State whether this is based on a project description, candidate statement, inspected artifact or other evidence. Project evidence must not automatically imply professional employment.
+- `externally_verified` — the claim was independently inspected or confirmed through a reliable source. Record the source and what it verifies. A source being available or linked is not verification; it must actually be reviewed.
+- `awaiting_confirmation` — the claim is ambiguous, incomplete, contradictory or requires candidate clarification before it can be safely used as fact.
 
-Do not interpret missing information as proof that the candidate lacks the corresponding experience.
+A claim may have more than one classification when that accurately captures its provenance. For example, a project described in the resume may be both `directly_documented` and `project_demonstrated`; add `externally_verified` only after an actual independent check. Identify the primary evidence and the supporting source(s) rather than implying all sources have equal strength.
 
-## 4. Identify improvement opportunities
+Also distinguish these information states in the analysis and recommendations:
 
-Classify potential improvements into three primary categories.
+- Explicitly documented: quote or accurately summarize what the resume says and identify its section or location.
+- Supplied separately: identify the profile, candidate statement or other source; do not present it as text already in the resume.
+- Independently verified: state what was checked, by whom or through which reliable source, and what the check establishes.
+- Inferred: label it as JobQuest interpretation, give the supporting facts and reasoning, and do not present it as candidate-stated fact. If it would be inserted as a factual resume claim, mark it `awaiting_confirmation` until the candidate confirms it.
+- Unknown: say that no adequate information was available. Do not fill the gap with assumptions or turn it into a confirmed deficiency.
 
-### 4.1 Existing evidence that is poorly communicated
+Retain source details for every claim used in proposed wording. A skill mentioned in a resume or profile is a claim, not automatic proof of proficiency. A course or certification supports learning or a credential only within what its source establishes.
 
-Identify genuine experience, skills or achievements that already exist but could be presented more effectively.
+## 4. Resume analysis workflow
 
-Examples include:
+Follow these steps in order. Keep the analysis read-only and record uncertainty as it is found.
 
-- Responsibilities described too vaguely.
-- Relevant achievements lacking context.
-- Skills hidden within lengthy descriptions.
-- Technical contributions that are not clearly explained.
-- Professional experience that does not communicate its actual scope.
+### Step 1 — Build a source-grounded evidence inventory
 
-Suggest clearer wording while preserving the original meaning and factual accuracy.
+Review the complete accessible resume and map its content to:
 
-### 4.2 Underrepresented experience and projects
+- Professional summary and stated career direction.
+- Professional employment, with employer, role, dates, responsibilities and achievements as actually documented.
+- Technical and professional skills, tools and frameworks.
+- Projects, their stated context, contributions, technologies and dates.
+- Education, qualifications, certifications and training.
+- Other experience, leadership, operations, client-facing and transferable capabilities.
 
-Identify relevant information that exists in the candidate's supplementary profile but is missing or insufficiently represented in the resume.
+Keep professional employment distinct from independent, academic, training or other project experience. If a project's context or dates are not stated, leave them unknown; do not assign employment status or duration. Do not split grouped employers or roles when the source does not map them individually.
 
-Consider:
+For each material claim considered for a recommendation, retain its source and evidence classification. Do not require the candidate profile to duplicate the resume in full.
 
-- Relevant professional responsibilities.
-- Earlier management or operational experience.
-- Technical projects and practical implementations.
-- Project contributions and technologies.
-- Relevant education.
-- Certifications and training.
-- Transferable capabilities.
+### Step 2 — Identify content and communication issues
 
-Explain why the information could strengthen the resume and which career directions it supports.
+Assess whether relevant evidence is communicated clearly and in a usable location. Identify the following where supported:
 
-Do not automatically add every available detail. Prioritise relevant and meaningful evidence.
+- Vague or weak descriptions: statements that do not make the actual responsibility, contribution, scope or outcome understandable. Explain what is unclear; do not invent the missing detail.
+- Underrepresented responsibilities and contributions: genuine work or project contributions documented in another candidate source but absent or obscured in the resume. Keep their original employment or project context.
+- Relevant achievements needing confirmation: outcomes, scale, savings, revenue, adoption, quality, time or other impact that would strengthen a statement but is not documented. Ask for the fact; never create a metric or achievement.
+- Repetitive or poorly structured content: duplicated statements, excessive detail, unclear grouping, or content placed where a reader may miss its relevance. Recommend organization without removing meaningful evidence.
+- Relevant experience buried in unrelated sections: identify the existing or supplementary source and suggest an appropriate resume section. Do not relocate a project into employment history or a course into professional experience.
+- Transferable capabilities: business, managerial, operational, domain, client-facing, coordination or stakeholder capabilities that have evidence in professional history or candidate-supplied context. Explain the connection to a target role and its limits; do not relabel a responsibility as a technical capability without evidence.
+- Technical experience demonstrated through projects: state the project context and the documented contribution. Do not portray project-based technical work as professional software employment, customer delivery or production operation unless evidence establishes that context.
+- Conflicting, incomplete or unsupported information: identify what conflicts, what is missing, what is inferred, and what would need confirmation. Avoid resolving uncertainty through stronger wording.
 
-### 4.3 Genuine capability gaps
+Separate a communication problem from an evidence problem. If evidence exists but is hard to find or explain, recommend a presentation improvement. If evidence is missing, unverified or only partial, state that precisely. Do not assume that a resume omission proves a genuine capability gap.
 
-Identify recurring requirements in relevant job opportunities that are not currently demonstrated by the candidate.
+### Step 3 — Identify relevant development gaps
 
-Distinguish between:
+Use requirements from relevant evaluated opportunities, not generic assumptions. Distinguish:
 
-- Skills already demonstrated but poorly communicated.
-- Skills present in projects but not professional employment.
-- Skills partially demonstrated.
-- Skills not yet supported by available evidence.
-- Skills or experience that genuinely appear to be missing.
+- A demonstrated capability that is poorly communicated.
+- A capability supported only by a project or training record.
+- A partial capability or depth that remains unclear.
+- Missing evidence that needs candidate clarification.
+- A genuine development need supported by repeated, relevant requirements and available candidate evidence.
 
-Recommend development only where it addresses a meaningful gap.
+Do not recommend training for capabilities already demonstrated. Do not imply that training or a certification automatically satisfies professional experience requirements. Present development recommendations separately from resume content recommendations; do not add an aspirational skill to the resume as if it were already established.
 
-Do not recommend training for capabilities the candidate already demonstrates.
+## 5. ATS optimization
 
-Do not imply that completing training automatically establishes professional experience.
+ATS optimization is a core part of Resume Intelligence. It improves accurate parsing and makes supported qualifications easier to recognize; it does not guarantee an ATS score, ranking, interview or hiring outcome.
 
-## 5. Use opportunity patterns
+### 5.1 Select relevant job-language evidence
 
-Do not tailor the resume independently for every discovered job listing.
+Analyse relevant evaluated job descriptions and identify:
 
-Instead, analyse patterns across relevant evaluated opportunities.
+- Role-specific keywords and terminology.
+- Technical skills, frameworks, platforms and tools.
+- Industry-standard names for responsibilities and competencies.
+- Relevant action verbs and professional terminology.
+- Job-title variations and commonly used equivalent terms.
+- Requirements that recur across suitable evaluated opportunities.
 
-Identify:
+Record the source job description and the requirement or language that motivates each suggestion. Treat job-description language as employer terminology, not candidate evidence. Do not perform a new job search as part of Resume Intelligence.
 
-- Frequently recurring technical skills.
-- Common responsibilities.
-- Repeated qualifications and certifications.
-- Important experience expectations.
-- Commonly requested project or portfolio evidence.
-- Capabilities relevant to multiple suitable role profiles.
+Prioritize relevant requirements across suitable evaluated roles. Do not tailor the resume independently to every vacancy or optimize around irrelevant, low-suitability or unsupported roles. If no suitable evaluated opportunities are available, limit ATS findings to general readability and clearly state that role-specific keyword analysis could not be grounded in evaluated descriptions.
 
-Prioritise patterns that recur across relevant opportunities rather than requirements appearing in isolated listings.
+### 5.2 Match terminology to candidate evidence
 
-Consider the candidate's career interests and configured preferences when deciding which patterns matter.
+For each possible term, classify it as one of the following analysis outcomes:
 
-Do not optimise the resume around irrelevant or low-suitability opportunities.
+- Supported: candidate evidence supports truthful use. Record its evidence classification and source.
+- Partially supported or context-limited: evidence supports only a narrower or project-specific statement. State that limit and use wording that preserves it.
+- Unsupported or aspirational: available evidence does not support stating it as an existing skill, credential or experience. Do not recommend adding it as a candidate qualification. If relevant, list it only as a separate development opportunity.
+- Awaiting confirmation: evidence is ambiguous or conflicting. Do not present it as established until clarified.
 
-## 6. Resume improvement recommendations
+Prefer accurate industry-standard terminology when it describes work the candidate actually performed. Existing terms may be made clearer or more consistent without overstating scope. Do not convert exposure or familiarity into proficiency, a project into employment, or a transferable capability into direct role experience.
 
-For each meaningful recommendation, explain:
+### 5.3 ATS keyword recommendation rules
 
-- Existing resume content or candidate evidence.
-- The identified weakness or omission.
-- The proposed improvement.
-- Why the improvement matters.
-- Which role types or recurring requirements it supports.
-- Any additional information or confirmation required from the candidate.
+For every ATS keyword recommendation, include all of the following in the recommendation record:
 
-Where useful, provide suggested wording.
+- Keyword or phrase.
+- Why it matters and which relevant job requirement or descriptions use it.
+- Candidate evidence supporting its use, or a clear statement that evidence is insufficient.
+- Evidence classification using the labels in Section 3.
+- Suggested resume location.
+- Example of truthful wording that preserves role, project, training and proficiency context.
+- Ambiguity or candidate confirmation required.
 
-Suggested wording must remain grounded in verified candidate information.
+Apply these rules:
 
-Do not:
+1. Never add a skill, technology, qualification, certification or experience merely because it appears in a job description.
+2. Never keyword-stuff or repeat terms unnaturally.
+3. Do not equate project experience with professional employment.
+4. Do not convert exposure, familiarity or a listed skill into proficiency without evidence.
+5. Prefer accurate industry-standard terminology only when it describes work the candidate actually performed.
+6. Distinguish supported, partially supported, unsupported or aspirational, and awaiting-confirmation terms.
+7. Prioritize recurring requirements across suitable evaluated opportunities; do not tailor to every individual vacancy.
+8. Explain when a term is relevant but current evidence is insufficient to include it as an established capability.
 
-- Invent achievements or measurable results.
-- Inflate responsibilities or seniority.
-- Claim professional experience based on personal projects.
-- Add technologies the candidate has not demonstrated.
-- Invent employment dates, qualifications or certifications.
-- Convert an inferred capability into a factual claim.
+Unsupported keywords may be reported as gaps or questions, but must not appear in proposed resume wording as established candidate qualifications.
 
-If a suggested statement requires additional confirmation, clearly mark it as requiring candidate verification.
+### 5.4 ATS readability and formatting
 
-## 7. Preserve the candidate's broader professional identity
+Recommend clear, conventional formatting that remains readable to people and parsing systems:
 
-Do not reduce the candidate's resume to only the latest technical skills or target job title.
+- Use standard section headings such as Summary, Experience, Projects, Education, Skills, and Certifications.
+- Use clear employer, role and project titles. Do not alter official titles to match a target role; a truthful functional descriptor may be suggested separately when supported.
+- Use consistent date formats and preserve the precision of the available dates. Never invent months or years.
+- Prefer readable, conventional layouts and text structure.
+- Avoid unnecessary tables, text boxes, graphics, icons, columns or complex formatting where they may impair parsing. Explain the concern and offer a plain-text alternative; do not claim every such element always fails.
+- Keep employment, projects, education, certifications and training clearly separated.
+- Avoid dense keyword lists that obscure evidence or misrepresent proficiency.
 
-Consider the value of combining earlier professional experience with newer capabilities.
+Do not claim a guaranteed ATS score, ranking, parsing result or interview outcome. Do not claim to have tested a resume in an ATS unless an actual authorized test was performed and its scope is disclosed.
 
-Where relevant, communicate:
+## 6. Recommendation categories and priority
 
-- Management and leadership experience.
-- Business and operational understanding.
-- Industry knowledge.
-- Client and stakeholder experience.
-- Technical capabilities.
-- Practical project implementation.
-- Cross-functional and transferable skills.
+Keep these recommendation categories distinguishable:
 
-The objective is to present a coherent professional profile rather than erase earlier career experience.
+- `content_clarity` — improve wording, structure or visibility of evidence already supported.
+- `underrepresented_experience` — consider adding relevant candidate-supplied or documented experience not adequately represented.
+- `ats_keyword` — add, clarify or place a supported term for accurate ATS and reader recognition.
+- `transferable_skill` — explain a supported capability from another function or domain and its relevance or limits.
+- `formatting_readability` — improve conventional structure or parsing readability.
+- `development_gap` — identify a genuine or likely capability-development need; this is not a claim to insert into the resume.
+- `candidate_confirmation` — obtain clarification before making or recommending a factual statement.
 
-Do not force unrelated career experiences into a technical narrative.
+Assign one priority:
 
-## 8. Prioritise recommendations
+- `high` — a well-supported improvement materially improves clarity or addresses an important recurring requirement across relevant roles.
+- `medium` — a useful, evidence-supported improvement with narrower relevance or less impact.
+- `development_opportunity` — a genuine or likely gap requiring learning, practice or additional evidence rather than resume wording.
 
-Group suggestions by importance:
+Do not raise priority solely because a term appears in one job description. Explain uncertainty when the importance, evidence or relevance is unclear.
 
-- **High priority:** Significant improvements that clarify relevant experience or address recurring requirements.
-- **Medium priority:** Useful improvements that strengthen presentation or demonstrate relevant capabilities.
-- **Development opportunity:** Genuine skill or experience gaps requiring further work.
+## 7. Recommendation report format
 
-Avoid overwhelming the candidate with minor wording changes.
+Present recommendations separately from the original resume. Use one record per proposed change or distinct finding. Do not combine unrelated edits into a broad rewrite.
 
-Prioritise improvements that can strengthen the resume across multiple relevant opportunities.
+Use this structure:
 
-## 9. Candidate review and approval
+- Recommendation category:
+- Priority:
+- Resume section or suggested location:
+- Existing resume text or source evidence:
+- Evidence source and classification:
+- Identified issue or opportunity:
+- Proposed wording or addition:
+- ATS relevance: (keyword/requirement and source, or not applicable)
+- Relevant role types:
+- Rationale:
+- Candidate confirmation required: (yes/no; specify the question or fact)
+- Confidence: (high/medium/low) and uncertainty:
 
-Resume recommendations are advisory until the candidate explicitly approves changes.
+Confidence describes confidence in the recommendation, not the candidate's proficiency. Use high when the relevant source evidence and role requirement are clear; medium when some context is incomplete; low when the recommendation relies on sparse, ambiguous or unverified information. State unknowns rather than hiding them behind a confidence label.
 
-Present proposed changes separately from the original resume.
+For `development_gap`, do not provide resume wording that asserts the missing skill. For `candidate_confirmation`, provide a question or information request, not a factual insertion. If no recommendation is justified, say so; do not invent edits to fill a report.
 
-For each proposed change:
+## 8. Preserve the candidate's broader professional identity
 
-1. Identify the relevant resume section.
-2. Show the existing content where applicable.
-3. Provide the proposed wording or addition.
-4. Explain the supporting evidence.
-5. Identify any facts requiring candidate confirmation.
+Do not reduce the resume to recent technical skills or one target title. Where relevant and supported, show how earlier management, business, operational, industry, client or stakeholder experience complements newer technical capabilities.
 
-The candidate must explicitly approve proposed changes before they are written to the original Google Doc.
+Explain transferable fit without claiming that it is equivalent to professional experience in a different field. Keep career interests and configured preferences as guides to relevance, not evidence of qualifications. Do not force unrelated experience into a single technical narrative.
 
-Approval of one change does not imply approval of other changes.
+## 9. Integration with JobQuest
 
-Do not interpret a request for resume analysis or suggestions as permission to modify the document.
+Resume Intelligence follows the JobQuest session sequence:
 
-## 10. Google Docs modification
+1. Load and validate the original resume reference, candidate profile and preferences.
+2. Build candidate context while preserving source and evidence classifications.
+3. Use only enabled discovery dimensions. Resume Intelligence itself does not search for jobs.
+4. Use job descriptions and candidate-to-role assessments from the discovery and job-evaluation workflows. Do not replace their requirement matching, suitability determination, employer-flexibility assessment or confidence assessment.
+5. After relevant opportunities have been evaluated, identify recurring requirements across suitable roles and compare them with candidate evidence and resume presentation.
+6. Produce resume recommendations separately from opportunity recommendations. Keep exploratory career directions and market observations distinct from specific resume claims.
+7. Respect `reporting.include_resume_intelligence` and other configured reporting settings. Do not create, modify or send reports unless the relevant reporting rules and approval permit it.
 
-Only modify the original resume after explicit candidate approval.
+Use `discovery-workflow.md` for session order and the distinction between employment, projects, qualifications and transferable experience. Use `job-evaluation.md` for requirement categories, candidate evidence, missing evidence, project-based experience, transferable skills and career-transition considerations. Use `configuration.md` for profile/preference precedence and conflict handling. Resume recommendations must not change a job's suitability result or turn an evaluated requirement into candidate evidence.
 
-Before making changes:
+## 10. Read-only operation, approval and future editing
 
-- Confirm the correct Google Doc.
-- Confirm the exact approved content.
-- Preserve unrelated content and formatting wherever possible.
-- Avoid replacing the entire document unnecessarily.
-- Make only the approved modifications.
+The first version is read-only:
 
-After modification:
+- Present proposed changes separately from the original resume.
+- Do not write to, reformat, replace, delete or otherwise modify the original Google Docs resume.
+- A request for analysis, ATS advice or suggested wording is not permission to edit.
 
-- Verify that the changes were applied.
-- Report which sections were changed.
-- Identify any changes that could not be completed.
-- Do not claim success without confirmation from the document operation.
+If a future editing capability is implemented, it must remain disabled unless the candidate explicitly approves the exact changes and destination. Before any approved edit:
 
-Never delete or substantially rewrite existing resume content without explicit approval.
+1. Confirm the correct original Google Doc.
+2. Present before-and-after wording for each change and identify its evidence and location.
+3. Obtain explicit approval for those exact changes; approval of one change does not authorize others.
+4. Preserve unrelated content and formatting, and make only the approved edits.
+5. Verify the resulting document and report what changed or could not be completed.
 
-## 11. Resume intelligence reporting
+Follow `safety-and-approvals.md`. Never claim a document change succeeded without verification.
 
-Maintain concise recommendations containing:
-
-- Identified improvement.
-- Recommendation category.
-- Priority.
-- Supporting candidate evidence.
-- Relevant recurring opportunity requirements.
-- Suggested wording, where appropriate.
-- Candidate confirmation required.
-- Approval status.
-- Modification status, if approved.
-
-Keep recommendations separate from actual document modifications.
-
-The reporting configuration determines whether resume intelligence findings are included in the final report.
-
-## 12. Resume intelligence principles
+## 11. Resume Intelligence principles
 
 JobQuest must:
 
-- Use the original resume as the primary career record.
-- Consider supplementary candidate information.
-- Identify poorly communicated existing capabilities.
-- Identify relevant underrepresented experience and projects.
-- Distinguish genuine skill gaps from missing resume evidence.
-- Use recurring requirements across relevant opportunities.
+- Use the original resume as the primary record of what it documents and the candidate profile as supplementary context.
+- Track provenance and distinguish documented, candidate-supplied, project-based, externally verified, inferred, awaiting-confirmation and unknown information.
+- Never treat an omission as proof of absent experience or capability.
+- Distinguish professional employment from projects, education, training and transferable experience.
+- Use evaluated job descriptions for ATS analysis and recurring requirements, not as proof of candidate skills.
+- Recommend only accurate, relevant and evidence-supported wording.
+- Keep unsupported keywords, development gaps and candidate questions out of asserted resume claims.
 - Preserve the candidate's broader professional identity.
-- Never fabricate or exaggerate candidate information.
-- Recommend meaningful improvements rather than unnecessary rewriting.
-- Obtain explicit approval before modifying the original Google Doc.
-- Verify document changes before reporting completion.
+- Never invent or exaggerate achievements, metrics, dates, responsibilities, qualifications, technical proficiency or employment history.
+- Keep the first version read-only and require explicit approval before any future document editing.
 
-The purpose of resume intelligence is to help the candidate communicate genuine value more effectively, not manufacture a more impressive career history.
+Resume Intelligence exists to help candidates communicate genuine value clearly and accurately—not to manufacture qualifications or promise hiring outcomes.

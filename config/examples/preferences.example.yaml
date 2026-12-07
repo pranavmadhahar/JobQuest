@@ -6,6 +6,7 @@ schema_version: 1
 
 job_search:
   target_roles: []
+  excluded_roles: []
 
   skills:
     required: []
@@ -23,6 +24,8 @@ job_search:
 
   employment_types:
     - full_time
+    - internship
+    - graduate_trainee
 
   experience:
     minimum_years: null
@@ -87,8 +90,13 @@ evaluation:
   explain_skill_gaps: true
   disclose_uncertainty: true
 
-  # Never assume a requirement is negotiable without supporting evidence.
+  # Experience requirements must be evaluated in context.
+  # Do not assume flexibility or equivalence without evidence.
   do_not_assume_requirement_flexibility: true
+
+  # Keep suitability, assessment confidence, and candidate decisions separate.
+  distinguish_suitability_from_confidence: true
+  distinguish_evaluation_from_application_decision: true
 
   job_description_analysis:
     enabled: true
@@ -166,6 +174,8 @@ reporting:
     discovered_date: true
     deadline: true
     last_verified: true
+    suitability: true
+    listing_status: true
 
   explain:
     suitability: true

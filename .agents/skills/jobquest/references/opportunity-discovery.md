@@ -139,6 +139,10 @@ Record the original listing URL and relevant source information.
 
 Do not fabricate job listings, employers, application links or recruitment activity.
 
+Before using an opportunity source, determine its permitted and practical access method, such as public listings, an officially supported API, an available feed or browser-based access.
+
+Do not assume that unrestricted scraping or API access is available or permitted. Respect applicable source terms, access restrictions and authentication requirements.
+
 ## 5. Initial opportunity collection
 
 For each potentially relevant opportunity, collect available information such as:
@@ -218,6 +222,8 @@ Evaluation determines whether those opportunities are suitable for the candidate
 A discovered opportunity is not automatically a recommendation.
 
 Every discovered opportunity must pass through the common evaluation process before being included in the curated recommendations.
+
+Maintain discovery and evaluation accounting separately so that opportunities investigated, excluded, and ultimately recommended remain distinguishable.
 
 JobQuest must be comfortable returning zero qualifying opportunities when none meet the evaluation criteria.
 

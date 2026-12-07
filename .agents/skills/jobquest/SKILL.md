@@ -116,6 +116,8 @@ Compare role requirements against the candidate's complete background.
 
 Assess technical alignment, professional experience, responsibilities, qualifications, transferable capabilities, employer flexibility and career transition distance.
 
+For experience requirements, distinguish requirement priority (Mandatory, Preferred or Unspecified) from alternative experience and flexibility (Flexible, Equivalent accepted, Context-dependent or Unclear).
+
 Distinguish the candidate's ability to perform a role from an employer's willingness to consider their background.
 
 Follow `references/job-evaluation.md`.
@@ -161,6 +163,8 @@ Present meaningful recommendations with:
 - Career transition considerations.
 - Assessment confidence.
 - Relevant source information.
+- Experience requirement priority and accepted alternatives, assessed separately.
+- Session-level discovery summary and accounting.
 
 Do not present discovery results as recommendations without evaluation.
 
@@ -188,21 +192,27 @@ It must not independently:
 
 - Submit job applications.
 - Upload candidate documents to employers.
-- Send emails or recruiter messages.
+- Send emails or recruiter messages, except for curated Gmail opportunity reports covered by the candidate's specific pre-authorisation.
 - Modify the original resume.
 - Share or delete candidate files.
 - Overwrite candidate-managed records.
 - Make commitments on the candidate's behalf.
 
-Obtain explicit candidate approval before consequential or externally visible actions.
+Obtain explicit candidate approval before consequential or externally visible actions, except for routine authorised Google Sheets tracker operations and curated Gmail reporting covered by the candidate's specific pre-authorisation.
+
+Gmail reporting must remain within its authorised reporting scope, configured recipient and observation period. Require explicit candidate authorisation before reactivating it after the observation period.
 
 Follow `references/safety-and-approvals.md`.
 
 ## 8. Reporting
 
-Use Google Sheets as the structured opportunity tracker and Gmail for approved curated reports.
+Use Google Sheets as the primary structured opportunity tracker.
+
+Use Gmail for curated opportunity reports only when reporting is enabled and covered by the candidate's specific pre-authorisation. Follow the initial observation period and subsequent disabling arrangement defined in the reporting and safety reference documents.
 
 Respect the reporting configuration, preserve candidate-managed columns and avoid duplicate records.
+
+Present session-level discovery accounting as part of the JobQuest session results, regardless of whether Gmail reporting is enabled.
 
 Report only information supported by available sources.
 

@@ -87,6 +87,10 @@ Do not assume flexibility merely because the job description does not explicitly
 
 Do not infer that an employer accepts project-based experience as a replacement for mandatory professional experience without supporting evidence.
 
+Record the employer's stated experience requirement and any explicitly accepted alternatives separately. A requirement may be mandatory while the employer still accepts equivalent experience or alternative qualifications.
+
+Do not treat the existence of a mandatory requirement as proof that alternative experience is rejected.
+
 ## 6. Assess the strength of flexibility evidence
 
 Classify the available evidence as:
@@ -94,8 +98,10 @@ Classify the available evidence as:
 - **Explicit:** The employer directly states that equivalent experience, alternative qualifications or comparable capabilities are accepted.
 - **Supporting:** Relevant employer information suggests flexibility, but does not explicitly confirm it for the advertised role.
 - **No evidence found:** Available information does not establish whether alternative experience is accepted.
-- **Contrary:** The employer explicitly specifies a requirement that does not appear to allow the proposed alternative.
+- **Contrary:** The employer explicitly rules out the proposed alternative or establishes a requirement that clearly cannot be satisfied through that alternative.
 - **Unclear:** Available information is insufficient to determine the employer's position.
+
+This classification describes the strength and direction of the available evidence about employer flexibility. It does not replace the separate assessment of experience requirement priority or accepted alternative experience.
 
 Explain what the evidence establishes and what remains uncertain.
 
@@ -132,6 +138,8 @@ For relevant employer research, record:
 - Employer flexibility evidence.
 - Flexibility assessment.
 - Important limitations or uncertainties.
+- Stated experience requirements and accepted alternatives, recorded separately.
+- Evidence supporting the flexibility assessment.
 
 Use the reporting configuration to determine which research fields are included in Google Sheets.
 

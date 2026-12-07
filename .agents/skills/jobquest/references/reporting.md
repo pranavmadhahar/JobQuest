@@ -7,7 +7,9 @@ JobQuest reports curated job opportunities through:
 - **Google Sheets:** Persistent job tracker.
 - **Gmail:** Curated opportunity report.
 
-Google Sheets is the ongoing record of discovered opportunities and their evaluations.
+Google Sheets is the persistent tracker for relevant opportunities that have passed initial discovery screening and been evaluated. It is not a dump of every raw listing encountered during discovery.
+
+Retain opportunities with meaningful potential, including suitable and promising stretch opportunities. Do not add irrelevant or clearly unsuitable listings merely to increase the tracker count.
 
 ## 2. Google Sheets structure
 
@@ -20,6 +22,8 @@ These fields are maintained for every opportunity.
 | Job Title | Advertised position title |
 | Location | Job location |
 | Job URL | Original job listing URL |
+| Suitability | Strong match, Good potential, Stretch opportunity, Low alignment, Not suitable, or Insufficient information |
+| Listing Status | Open, Closed, Expired, Removed, or Unverified |
 
 ### Configurable fields
 
@@ -40,6 +44,8 @@ These fields are controlled by `reporting.google_sheets` in `preferences.yaml`.
 | `discovered_date` | Discovered Date | Date JobQuest discovered the opportunity |
 | `deadline` | Deadline | Application deadline, if available |
 | `last_verified` | Last Verified | Date the listing was last checked |
+| `suitability` | Suitability | Overall suitability classification |
+| `listing_status` | Listing Status | Current status of the job listing |
 
 A value of `true` enables the corresponding column; `false` disables it.
 
@@ -55,7 +61,29 @@ These fields are maintained by the candidate and must never be overwritten by Jo
 - Follow-up Date
 - Interview Progress
 
-## 3. Field population rules
+## 3. Gmail reporting
+
+Gmail is an optional reporting channel for curated opportunity reports.
+
+The initial rollout enables Gmail reporting for the first few daily JobQuest runs so the candidate can observe the report quality, relevance and usefulness.
+
+After this observation period, the candidate may disable Gmail reporting through its configuration while retaining the implementation and settings for future reactivation.
+
+Gmail reporting must:
+
+- Include only curated opportunity recommendations and relevant session findings.
+- Avoid sending raw discovery dumps or unfiltered listings.
+- Use the configured reporting recipient.
+- Respect the Gmail reporting enabled/disabled setting.
+- Never send applications, recruiter messages, employer enquiries or unrelated emails.
+
+Google Sheets remains the primary opportunity tracker regardless of whether Gmail reporting is enabled.
+
+Gmail access is provided through the Google API integration configured for Hermes.
+JobQuest must use that access only in accordance with its reporting configuration
+and the email authorisation boundaries defined in this document.
+
+## 4. Field population rules
 
 ### Company information
 
@@ -89,7 +117,7 @@ If it is unavailable and a company website link is provided, visit the linked we
 - `Partial` — some important information was unavailable.
 - `Limited` — assessment relied on sparse listing information.
 
-## 4. Date handling
+## 5. Date handling
 
 Use ISO date format: `YYYY-MM-DD`.
 
@@ -100,9 +128,11 @@ Use ISO date format: `YYYY-MM-DD`.
 
 Never invent missing dates. Leave unknown dates blank.
 
-Distinguish the original posting date from the date a listing was updated or reposted.
+Distinguish the original posting date from the date a listing was updated or re-posted.
 
-## 5. Listing validation and deduplication
+Preserve the original discovery date when an opportunity is rediscovered or updated. Do not reset it to the latest verification date.
+
+## 6. Listing validation and deduplication
 
 Before adding an opportunity:
 
@@ -119,7 +149,7 @@ If an existing opportunity is rediscovered:
 - Preserve its original discovered date.
 - Do not create another row unnecessarily.
 
-## 6. Preserve candidate-managed fields
+## 7. Preserve candidate-managed fields
 
 JobQuest must not overwrite manually maintained application-tracking information.
 
@@ -135,7 +165,7 @@ New opportunities should be appended rather than replacing existing records.
 
 When updating an existing opportunity, modify only the fields JobQuest owns.
 
-## 7. Reporting quality
+## 8. Reporting quality
 
 Every opportunity must retain enough source information to understand how it was discovered and evaluated.
 
@@ -149,3 +179,32 @@ JobQuest must:
 - Never recommend an opportunity solely because its title matches a candidate preference.
 
 Only curated opportunities that meet the evaluation criteria should be included in the final recommendations.
+
+Gmail authorisation is limited to the configured curated opportunity reporting workflow.
+
+It does not authorise JobQuest to communicate with recruiters, employers or other third parties.
+
+## 9. Session summary
+
+Maintain session-level discovery accounting separately from individual opportunity records.
+
+Where available, report:
+
+- Total opportunities discovered.
+- Duplicate listings consolidated.
+- Closed, expired or outdated opportunities.
+- Opportunities excluded, with reasons.
+- Opportunities evaluated.
+- Opportunities retained for recommendations.
+- Strong matches, good potential opportunities and stretch opportunities.
+- Important market observations and exploratory findings.
+
+Do not confuse the number of discovered listings with the number of qualifying recommendations.
+
+A session with zero recommendations is a valid outcome and must be reported honestly.
+
+Present the session summary as part of the JobQuest session results.
+
+When Gmail reporting is enabled, include the relevant summary in the curated email report.
+
+When Gmail reporting is disabled, retain the summary in the session output. Do not make Gmail a prerequisite for session reporting.

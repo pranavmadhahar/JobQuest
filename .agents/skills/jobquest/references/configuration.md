@@ -107,13 +107,15 @@ Do not overlook relevant capabilities simply because they are not included in th
 
 ### 3.5 Career interests
 
-Use the candidate's stated industries, domains and roles to guide discovery.
+Use the candidate's stated industries, domains and roles as broad career context.
 
-These interests are not restrictive boundaries.
+These interests provide direction for discovery but are not restrictive boundaries or substitutes for the active job-search preferences in `preferences.yaml`.
 
-JobQuest may discover adjacent roles, alternative job titles and unconventional opportunities when supported by the candidate's background and capabilities.
+JobQuest may discover adjacent roles, alternative job titles, unfamiliar technical profiles and unconventional opportunities when supported by the candidate's background and capabilities.
 
-Additional context should be considered when interpreting career goals or constraints.
+Do not assume that every stated career interest represents an active job-search priority.
+
+Additional context should be considered when interpreting the candidate's broader career aspirations, without making career-direction decisions on the candidate's behalf.
 
 ## 4. Resume as the primary career evidence
 
@@ -155,9 +157,10 @@ It contains the following major sections:
 
 ### 5.1 Job search preferences
 
-Use `job_search` to interpret the candidate's explicit preferences, including:
+Use `job_search` to interpret the candidate's active job-search preferences, including:
 
-- Target roles.
+- Preferred target roles.
+- Explicitly excluded role profiles.
 - Required, preferred and excluded skills.
 - Preferred and excluded locations.
 - Work arrangements.
@@ -167,11 +170,54 @@ Use `job_search` to interpret the candidate's explicit preferences, including:
 - Compensation expectations.
 - Additional requirements.
 
+#### Preferred roles
+
+Treat `target_roles` as positive discovery guidance, not an exhaustive whitelist.
+
+Use these roles to guide configured searches and ranking, while continuing to discover relevant adjacent, unfamiliar and alternative technical opportunities.
+
+Do not reject an otherwise relevant opportunity simply because its title is absent from `target_roles`.
+
+#### Excluded roles
+
+Treat `excluded_roles` as explicit exclusions, but evaluate the actual responsibilities and nature of the opportunity rather than relying exclusively on its job title or isolated keywords.
+
+A role should not be excluded merely because its title contains a particular term when its actual responsibilities fall outside the excluded profile.
+
+Likewise, a different title must not make an opportunity acceptable when its actual responsibilities substantially match an excluded role profile.
+
+#### Employment types
+
+Respect the configured employment types when determining which opportunities to discover.
+
+Relevant internships and graduate trainee opportunities should be evaluated on their actual responsibilities and learning or technical contribution, rather than their titles alone.
+
+#### Experience preferences
+
+The configured minimum and maximum experience values, where supplied, guide discovery and evaluation. They must not automatically determine suitability or cause rejection.
+
+Do not automatically reject opportunities because their advertised experience range exceeds the candidate's professional technical experience.
+
+Distinguish the following experience requirement classifications:
+
+- **Mandatory:** The employer explicitly requires the experience as a condition.
+- **Preferred:** The employer expresses a preference rather than a strict condition.
+- **Flexible:** The employer explicitly indicates flexibility in the requirement.
+- **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships or equivalent experience.
+- **Context-dependent:** The requirement is stated, but its practical significance may depend on responsibilities or demonstrated competence. This does not establish employer flexibility.
+- **Unclear:** Available information is insufficient to classify the requirement reliably.
+
+Do not assume that projects, internships, certifications or transferable experience satisfy mandatory professional experience requirements without supporting evidence.
+
+Distinguish professional employment experience from project-based, academic, internship and other relevant experience.
+
+#### General interpretation
+
 Distinguish hard constraints from preferences.
 
-Do not treat a preferred condition as mandatory or an excluded condition as optional without the candidate's direction.
+Do not treat a preferred condition as mandatory or an explicit exclusion as optional without the candidate's direction.
 
-Null or empty values indicate that the corresponding preference has not been specified. Do not invent a value.
+Null or empty values indicate that the corresponding preference has not been specified. Do not invent a value or interpret missing preferences as negative evidence.
 
 ### 5.2 Discovery settings
 
@@ -196,14 +242,31 @@ Apply the configured principles consistently across all discovery dimensions.
 
 In particular:
 
-- Prioritise relevance over quantity.
-- Require supporting evidence.
-- Distinguish mandatory and preferred requirements.
-- Assess equivalent and transferable experience.
-- Evaluate project-based technical experience appropriately.
+- Prioritize relevance over quantity.
+- Require supporting evidence for assessment conclusions.
+- Distinguish mandatory, preferred, flexible, equivalent accepted, context-dependent and unclear requirements.
+- Assess equivalent and transferable experience without assuming that it satisfies mandatory professional requirements.
+- Evaluate project-based technical experience separately from professional employment.
 - Consider career gaps in context.
-- Explain missing evidence and uncertainty.
+- Explain matching evidence, unmet requirements, transferable capabilities and missing evidence.
+- Disclose uncertainty and assessment limitations.
 - Never assume an employer is flexible without supporting evidence.
+
+Keep the following assessment dimensions separate:
+
+**Suitability:** How well the opportunity aligns with the candidate's demonstrated background, capabilities, experience and the actual responsibilities.
+
+**Confidence:** How reliable and complete the assessment is, considering the quality of the job description, available candidate evidence, requirement clarity and employer information.
+
+A strong suitability assessment does not automatically imply high confidence, and limited confidence does not necessarily mean poor suitability.
+
+JobQuest may classify opportunities as strong matches, good potential, stretch opportunities, low alignment, not suitable or insufficient information, while separately expressing assessment confidence.
+
+JobQuest must explain its reasoning rather than relying solely on labels or scores.
+
+Respect the configured settings for distinguishing suitability from assessment confidence and evaluation from application decisions. These settings reinforce the evaluation principles above; they do not introduce independent scoring systems.
+
+The evaluation is an evidence-based assessment, not a decision about whether the candidate should apply.
 
 Refer to `job-evaluation.md` for the complete evaluation procedure.
 
@@ -218,6 +281,21 @@ A disabled optional field must not be populated merely because information is av
 Preserve candidate-managed application tracking information.
 
 Refer to `reporting.md` for the complete reporting and spreadsheet rules.
+
+### 5.5 Candidate decisions and career direction
+
+JobQuest is responsible for discovering, researching and evaluating opportunities, not making personal career decisions.
+
+It must:
+
+- Present relevant opportunities, including suitable stretch opportunities.
+- Explain alignment, gaps, transferable capabilities and uncertainty.
+- Provide information that helps the candidate compare opportunities.
+- Avoid making definitive judgments about the candidate's ability to transition into a different role.
+- Avoid deciding the candidate's long-term career direction or learning priorities.
+- Never make the final apply-or-do-not-apply decision.
+
+The candidate retains authority over career alignment, learning trade-offs, application priorities and all application decisions.
 
 ## 6. Missing and incomplete information
 
@@ -248,6 +326,10 @@ Use the following sources for their respective purposes:
 2. **Candidate configuration:** Structured supplementary background and career context.
 3. **Preferences configuration:** Candidate-defined job-search preferences and workflow settings.
 4. **Current user instructions:** Explicit directions or temporary overrides provided during the current interaction.
+
+The candidate's broad career interests in `candidate.yaml` provide supplementary context. They must not override explicit active search preferences or exclusions in `preferences.yaml`.
+
+Within the preferences configuration, positive discovery guidance and explicit exclusions serve different purposes: preferred roles guide exploration and ranking, while exclusions define boundaries that must be evaluated against actual responsibilities.
 
 Current explicit user instructions may temporarily override configured preferences for the requested task.
 

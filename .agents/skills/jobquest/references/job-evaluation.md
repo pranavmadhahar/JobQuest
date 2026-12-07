@@ -12,7 +12,8 @@ The evaluation must determine:
 - Which requirements remain unmet or unsupported by evidence.
 - Whether experience or qualification requirements present genuine eligibility concerns.
 - Whether the employer provides evidence of flexibility regarding equivalent or alternative experience.
-- Whether the opportunity represents a reasonable career direction or transition.
+- How closely the opportunity relates to the candidate's background and career interests.
+- What career transition, if any, the opportunity represents and what additional capabilities or experience it may require.
 
 The objective is to produce evidence-based suitability assessments, not simply compare keywords or job titles.
 
@@ -42,17 +43,33 @@ Do not treat an inferred expectation as an explicitly stated employer requiremen
 
 ### 2.1 Classify requirements
 
-Where possible, classify each requirement as:
+First, classify the priority of each job requirement:
 
 - **Mandatory:** Explicitly stated as essential or required.
-- **Preferred:** Described as advantageous or preferred.
+- **Preferred:** Expressed as a preference rather than an absolute condition.
 - **Desirable:** Beneficial but not presented as a condition.
-- **Negotiable:** Evidence indicates that the employer may consider alternatives.
-- **Equivalent experience:** The employer explicitly accepts comparable experience, projects, portfolios or alternative qualifications.
+- **Unspecified:** Its importance cannot be established from available information.
 
-Do not classify a requirement as negotiable or equivalent merely because the wording appears ambiguous.
+For experience requirements, assess two separate dimensions.
 
-If its importance cannot be established, record the classification as uncertain.
+**Experience requirement priority:**
+
+- **Mandatory:** The employer explicitly requires the stated experience as a condition.
+- **Preferred:** The employer expresses a preference rather than making it a strict condition.
+- **Unspecified:** Its importance cannot be established from available information.
+
+**Alternative experience and flexibility:**
+
+- **Flexible:** The employer explicitly indicates flexibility regarding the experience requirement.
+- **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships, portfolios or equivalent experience.
+- **Context-dependent:** The experience requirement is stated, but its practical significance may depend on actual responsibilities, demonstrated capabilities or role expectations. This does not establish employer flexibility.
+- **Unclear:** Available information is insufficient to determine whether alternatives are accepted.
+
+These are separate assessment dimensions. A mandatory experience requirement may also explicitly accept equivalent experience.
+
+Do not treat an unspecified requirement as flexible or assume that equivalent experience is accepted without supporting evidence.
+
+Refer to `employer-research.md` for the separate classification of employer flexibility evidence.
 
 ### 2.2 Responsibilities and implied expectations
 
@@ -158,6 +175,7 @@ Evaluate experience in context, distinguishing:
 - Relevant functional experience.
 - Professional technical experience.
 - Project-based technical experience.
+- Internship and academic experience.
 - Leadership and management experience.
 - Transferable experience from other domains.
 
@@ -165,20 +183,74 @@ An advertisement requesting a certain number of years does not automatically est
 
 However, do not ignore explicit experience requirements.
 
-Determine:
+For every significant experience requirement, determine:
 
-- Whether the experience requirement is explicitly mandatory.
-- Whether the candidate has relevant experience under a different job title.
-- Whether previous responsibilities demonstrate comparable scope.
-- Whether project-based work supports the required capability.
-- Whether equivalent experience is explicitly accepted.
-- Whether there is evidence that the employer considers alternative backgrounds.
+1. The advertised experience range or duration.
+2. Whether the requirement is mandatory, preferred, flexible, equivalent accepted, context-dependent or unclear.
+3. What responsibilities and capabilities the requirement appears intended to represent.
+4. Whether the candidate has relevant professional experience under a different job title.
+5. Whether previous responsibilities demonstrate comparable scope or complexity.
+6. Whether project-based, internship or other experience provides relevant supporting evidence.
+7. Whether the employer explicitly accepts alternative experience.
+8. Whether there is supporting evidence that the employer considers different professional backgrounds.
 
-Distinguish the candidate's ability to perform the work from the employer's willingness to consider their background.
+### 5.1 Contextual experience assessment
 
-Do not assume that transferable experience or projects replace a mandatory professional employment requirement.
+Evaluate what the employer expects the candidate to have accomplished, not just the number of years mentioned.
 
-Where employer flexibility is unclear, record the uncertainty rather than treating the requirement as flexible.
+For example, an advertised experience requirement may relate to:
+
+- Independent technical implementation.
+- Production-system experience.
+- Responsibility for designing or maintaining systems.
+- Industry or domain familiarity.
+- Stakeholder and client interaction.
+- Leadership or ownership of technical work.
+
+Determine whether the candidate demonstrates these capabilities through their actual professional responsibilities, projects or other documented experience.
+
+Do not assume that a numerical experience requirement can be disregarded simply because the candidate demonstrates some relevant technical capability.
+
+### 5.2 Equivalent and transferable experience
+
+Assess alternative experience only to the extent supported by evidence.
+
+Distinguish between:
+
+- Professional experience that directly satisfies the requirement.
+- Professional experience from an adjacent function or industry.
+- Practical project experience demonstrating relevant capabilities.
+- Internship or academic experience.
+- Certifications and structured training.
+- Transferable responsibilities and professional capabilities.
+
+Projects, internships, certifications and transferable experience may strengthen an assessment, but they do not automatically replace mandatory professional employment requirements.
+
+When the employer explicitly accepts alternatives, record the evidence and explain how the candidate's background relates to those alternatives.
+
+When no such evidence exists, do not assume that the employer will accept them.
+
+Record the stated experience requirement and any accepted alternatives separately, even when both apply to the same requirement.
+
+### 5.3 Employer flexibility and hiring willingness
+
+Distinguish the candidate's demonstrated ability to perform the work from the employer's willingness to consider their background.
+
+Assess employer flexibility using available evidence:
+
+- Explicit flexibility statements.
+- Explicit acceptance of equivalent or alternative experience.
+- Supporting evidence from the employer or role information.
+- Evidence suggesting strict or inflexible requirements.
+- Absence of sufficient information.
+
+Do not interpret ambiguity, missing requirements or generic job descriptions as evidence of flexibility.
+
+Where employer flexibility is unknown, state that clearly.
+
+A candidate may demonstrate relevant capabilities while still facing an uncertain or mandatory eligibility requirement.
+
+Refer to `employer-research.md` for detailed employer flexibility research and evidence classification.
 
 ## 6. Evaluate qualifications and eligibility
 
@@ -230,17 +302,29 @@ Explain why the capabilities may transfer and where the comparison has limitatio
 
 ### 7.6 Employer flexibility
 
-Assess available evidence that the employer may consider:
+Assess available evidence that the employer may consider alternative candidate backgrounds or experience.
 
-- Equivalent experience.
+Consider:
+
+- Equivalent professional experience.
 - Practical projects or portfolios.
 - Alternative qualifications.
 - Candidates from adjacent industries.
 - Different combinations of professional and technical experience.
 
-Base this assessment on actual employer or role information.
+Classify employer flexibility evidence separately:
 
-If no supporting evidence exists, classify flexibility as unknown.
+- **Explicit:** The employer directly states that alternatives or flexibility are accepted.
+- **Supporting:** Credible employer or role information supports the possibility of flexibility without an explicit statement.
+- **No evidence found:** Research has not identified supporting evidence.
+- **Contrary:** Available evidence indicates strict requirements or rejection of alternatives.
+- **Unclear:** Available information is insufficient to make a reliable assessment.
+
+Do not confuse employer flexibility with the experience requirement classification.
+
+For example, a context-dependent experience requirement does not establish flexibility. Similarly, the absence of a strict statement does not establish that alternative experience is accepted.
+
+Base the assessment on actual employer or role information.
 
 Refer to `employer-research.md` for the scope and evidence standards of employer research.
 
@@ -257,6 +341,12 @@ Consider:
 - Additional learning or practical development needed.
 
 A significant career transition is not automatically unsuitable. Explain the transition requirements and uncertainty.
+
+Career transition distance is descriptive assessment information, not an automatic suitability filter.
+
+Do not decide whether the candidate should pursue a particular career direction or whether a transition is worth making.
+
+Explain the relationship between the candidate's existing capabilities, the opportunity's requirements and any additional experience or development that may be needed. Leave the career decision to the candidate.
 
 ## 8. Identify gaps and development needs
 
@@ -287,11 +377,17 @@ Use these outcome categories:
 - **Good potential:** The candidate demonstrates meaningful alignment, with some partial matches or manageable gaps.
 - **Stretch opportunity:** The candidate has relevant capabilities, but significant experience, responsibility or technical gaps remain.
 - **Low alignment:** The candidate has limited supporting evidence for the role's important requirements.
-- **Not suitable:** A significant mandatory eligibility condition is demonstrably unmet, or the available evidence establishes that the opportunity is not appropriate.
+- **Not suitable:** The opportunity substantially conflicts with an explicit exclusion based on its actual responsibilities, a mandatory eligibility condition is demonstrably unmet, or available evidence establishes a fundamental mismatch.
 
 Use **Insufficient information** when the available listing or candidate evidence is too limited to support a meaningful determination.
 
 A stretch opportunity may still be worth presenting when it offers a credible career direction, but explain the risks and gaps.
+
+Do not automatically classify an opportunity as unsuitable because it represents a career transition, contains unfamiliar technologies or requires capabilities that could be developed.
+
+Distinguish genuine mandatory eligibility barriers from gaps, uncertainties and development requirements.
+
+When an opportunity matches an explicitly excluded role profile based on its actual responsibilities, do not present it as a recommendation merely because its title or technology stack otherwise appears relevant.
 
 Do not promote a low-alignment opportunity simply to increase the number of recommendations.
 
@@ -317,6 +413,12 @@ Use:
 - **Low:** Significant information is unavailable or the assessment relies heavily on limited evidence.
 
 A strong potential match can have low confidence when the available information is incomplete.
+
+Confidence describes the reliability of the assessment, not the candidate's suitability or likelihood of being hired.
+
+Do not increase confidence merely because an opportunity appears to be a strong match.
+
+Likewise, do not reduce suitability solely because the available information is incomplete. Reflect missing information in the confidence assessment and explain its impact.
 
 ## 10. Incomplete job information
 
@@ -382,3 +484,17 @@ JobQuest must:
 - Prefer meaningful suitability over recommendation volume.
 
 The final determination must be explainable, evidence-based and honest about what is known, unknown and inferred.
+
+JobQuest evaluates opportunities and presents evidence-based recommendations. It does not make the candidate's personal career decisions.
+
+The candidate retains authority over:
+
+- Long-term career direction.
+- Career transition decisions.
+- Learning priorities and development trade-offs.
+- Application priorities.
+- Final apply-or-do-not-apply decisions.
+
+Present relevant strong matches, good-potential opportunities and credible stretch opportunities with their supporting evidence and limitations.
+
+Never apply for a job, contact an employer or recruiter, or make an application decision on the candidate's behalf.
