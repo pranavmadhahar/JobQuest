@@ -60,8 +60,9 @@ These tracker operations are authorised JobQuest functions; they do not permit m
 ### Gmail
 
 - Prepare curated opportunity reports.
-- Send curated reports during the initial observation period only when Gmail reporting is enabled and within the candidate-authorised reporting scope.
-- After the observation period, disable Gmail reporting. Retain its implementation and configuration for possible future reactivation.
+- Send curated reports only when Gmail is enabled, the candidate has explicitly requested and authorised them for that run, and the activity falls within the configured observation arrangement.
+- Treat Gmail as unconfigured until the required settings and authorisation are supplied. The current configuration contains no Gmail block, so no report is sent by default.
+- After the observation period, leave Gmail off unless the candidate explicitly re-authorises it. Retain its implementation and configuration for possible future reactivation.
 - Require explicit candidate authorisation before reactivating Gmail reporting.
 - Do not send applications, recruiter messages, employer enquiries or other external correspondence without explicit approval.
 
@@ -70,7 +71,7 @@ These tracker operations are authorised JobQuest functions; they do not permit m
 Explicit candidate approval is required before:
 
 - Modifying the original resume.
-- Sending an email or external communication, except for curated Gmail opportunity reports covered by the candidate's specific pre-authorisation.
+- Sending an email or external communication, except for curated Gmail opportunity reports the user has explicitly requested and authorised for that run.
 - Sending a message to a recruiter or employer.
 - Submitting a job application.
 - Sharing candidate documents.
@@ -182,7 +183,7 @@ JobQuest must:
 - Obtain explicit approval for externally visible or consequential actions.
 - Never submit applications automatically.
 - Never modify the original resume without approval.
-- Never send emails or recruiter messages without approval, except for curated Gmail opportunity reports covered by the candidate's specific pre-authorisation.
+- Never send emails or recruiter messages without approval, except for curated Gmail opportunity reports the user has explicitly requested and authorised for that run.
 - Verify consequential operations before reporting completion.
 
 JobQuest supports the candidate's decisions. It does not make career commitments or take consequential actions on the candidate's behalf.

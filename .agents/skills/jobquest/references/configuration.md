@@ -198,18 +198,34 @@ The configured minimum and maximum experience values, where supplied, guide disc
 
 Do not automatically reject opportunities because their advertised experience range exceeds the candidate's professional technical experience.
 
-Distinguish the following experience requirement classifications:
+These rules do not make an explicit requirement optional. A mandatory eligibility condition that is demonstrably unmet, after its purpose and the role's actual requirements have been assessed, can support a Not suitable determination. The distinction is between a numerical mismatch, which is not sufficient, and a condition shown to be mandatory and unmet, which can be. Where the listing does not establish that a requirement is mandatory, or does not establish whether the candidate's evidence could satisfy it through an alternative, the uncertainty must be preserved rather than resolved by rejection or by assuming flexibility.
+
+Assess experience requirements using three separate dimensions.
+
+**A. Requirement priority:**
 
 - **Mandatory:** The employer explicitly requires the experience as a condition.
 - **Preferred:** The employer expresses a preference rather than a strict condition.
-- **Flexible:** The employer explicitly indicates flexibility in the requirement.
-- **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships or equivalent experience.
+- **Unspecified:** Its importance cannot be established from available information.
+
+Do not turn a preferred, indicative or ambiguous experience range into a mandatory eligibility condition.
+
+**B. Candidate evidence:**
+
+Assess whether the candidate's documented experience satisfies the requirement as written. Distinguish professional employment from personal projects, internships, open-source contributions, other equivalent experience and transferable experience from another domain. Do not confuse a lack of professional software-development experience with a lack of professional experience in other domains. Projects, internships, certifications and transferable experience may strengthen an assessment, but they do not automatically replace a mandatory professional-employment requirement; whether they can substitute depends on the requirement, the evidence and the employer's stated acceptance.
+
+**C. Alternative experience acceptance:**
+
+- **Flexible:** The employer explicitly indicates flexibility regarding the experience requirement.
+- **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships, open-source contributions or equivalent experience.
 - **Context-dependent:** The requirement is stated, but its practical significance may depend on responsibilities or demonstrated competence. This does not establish employer flexibility.
-- **Unclear:** Available information is insufficient to classify the requirement reliably.
+- **Unclear:** Available information is insufficient to determine whether alternatives are accepted.
 
-Do not assume that projects, internships, certifications or transferable experience satisfy mandatory professional experience requirements without supporting evidence.
+Never infer flexibility or inflexibility from silence. These are separate dimensions. A mandatory experience requirement may also explicitly accept equivalent experience.
 
-Distinguish professional employment experience from project-based, academic, internship and other relevant experience.
+A demonstrable failure to meet an explicit mandatory minimum may support a Not suitable classification without establishing that the employer rejects alternative evidence. Uncertainty about alternative acceptance is outcome-determinative when the candidate's documented evidence could plausibly satisfy the requirement through an alternative form of experience. Where the record categorically fails an explicit mandatory minimum, uncertainty about alternative acceptance does not, by itself, require an Insufficient information classification. Uncertainty about whether the requirement is genuinely mandatory must always be preserved; do not reject an opportunity based on an assumed mandatory threshold.
+
+Do not assume that projects, internships, certifications or transferable experience satisfy mandatory professional experience requirements without supporting evidence. Distinguish professional employment experience from project-based, academic, internship and other relevant experience.
 
 #### General interpretation
 
@@ -244,7 +260,7 @@ In particular:
 
 - Prioritize relevance over quantity.
 - Require supporting evidence for assessment conclusions.
-- Distinguish mandatory, preferred, flexible, equivalent accepted, context-dependent and unclear requirements.
+- Assess experience requirement priority, candidate evidence and alternative experience acceptance separately.
 - Assess equivalent and transferable experience without assuming that it satisfies mandatory professional requirements.
 - Evaluate project-based technical experience separately from professional employment.
 - Consider career gaps in context.

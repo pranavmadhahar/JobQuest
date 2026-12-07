@@ -234,7 +234,11 @@ Explain transferable fit without claiming that it is equivalent to professional 
 
 ## 9. Integration with JobQuest
 
-Resume Intelligence follows the JobQuest session sequence:
+Resume Intelligence is an optional capability, not a routine step. It runs only when the user explicitly requests it. A routine discovery, evaluation or reporting run must not invoke it automatically.
+
+`reporting.include_resume_intelligence` controls whether resume-intelligence findings are included in a report. It does not make the analysis a routine part of every run.
+
+When invoked, Resume Intelligence follows the JobQuest session sequence:
 
 1. Load and validate the original resume reference, candidate profile and preferences.
 2. Build candidate context while preserving source and evidence classifications.

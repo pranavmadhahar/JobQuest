@@ -116,9 +116,19 @@ Compare role requirements against the candidate's complete background.
 
 Assess technical alignment, professional experience, responsibilities, qualifications, transferable capabilities, employer flexibility and career transition distance.
 
-For experience requirements, distinguish requirement priority (Mandatory, Preferred or Unspecified) from alternative experience and flexibility (Flexible, Equivalent accepted, Context-dependent or Unclear).
+For experience requirements, assess three separate dimensions: requirement priority (Mandatory, Preferred or Unspecified), candidate evidence, and alternative experience acceptance (Flexible, Equivalent accepted, Context-dependent or Unclear). Do not combine the priority dimension with the alternative-acceptance dimension.
 
 Distinguish the candidate's ability to perform a role from an employer's willingness to consider their background.
+
+Suitability and confidence are separate assessments. A strong suitability judgement does not imply high confidence, and low confidence does not imply low suitability.
+
+Employer willingness to consider an alternative background must be supported by evidence. The absence of a restrictive statement is not evidence of willingness.
+
+Candidate capability and employer willingness are not the same thing. Showing that the work can be done does not establish that an employer would consider or hire the candidate.
+
+A numerical years-of-experience mismatch alone is not a basis for rejection or a Not suitable determination. Assess the purpose of the requirement, the role's actual responsibilities, technical expectations, mandatory qualifications and accepted alternatives, and preserve uncertainty where the evidence is insufficient. A demonstrable failure to meet an explicit mandatory minimum may support a Not suitable determination without establishing that the employer rejects alternative evidence; uncertainty about alternative acceptance is outcome-determinative only where the candidate's evidence could plausibly satisfy the requirement through an alternative. Uncertainty about whether the requirement is genuinely mandatory must always be preserved.
+
+Every discovered opportunity must pass through this evaluation before it is included in, or excluded from, the recommended shortlist.
 
 Follow `references/job-evaluation.md`.
 
@@ -132,7 +142,9 @@ Avoid extensive or unrelated company research.
 
 Follow `references/employer-research.md`.
 
-### Step 6 — Analyse resume improvement opportunities
+### Step 6 — Analyse resume improvement opportunities (optional; only when explicitly requested)
+
+Resume intelligence is optional and is not part of a routine job-search or reporting run. Do not invoke it unless the user explicitly requests it.
 
 Identify poorly communicated existing capabilities, underrepresented experience and genuine development gaps.
 
@@ -144,7 +156,7 @@ Follow `references/resume-intelligence.md`.
 
 ### Step 7 — Update reporting destinations
 
-Maintain the configured Google Sheets job tracker and prepare curated reports according to reporting preferences.
+Maintain the configured Google Sheets job tracker and prepare curated reports according to reporting preferences. Google Sheets remains the primary tracker. Gmail is optional and runs only on explicit request and authorisation for that run. Preserve the original job posting URL and its verification status in every tracker entry and report.
 
 Preserve candidate-managed information and existing application progress.
 
@@ -155,20 +167,30 @@ Follow `references/reporting.md`.
 Present meaningful recommendations with:
 
 - Job title and company.
-- Original listing and application URL.
+- Direct original job posting URL, or an explicit unavailable status, with URL verification status and whether the URL is the original employer posting, a job-board listing or a secondary source.
+- Location and work arrangement, when available.
+- Advertised experience requirement.
 - Suitability determination.
-- Supporting candidate evidence.
-- Important unmet requirements.
+- Supporting candidate evidence and key reasons for the recommendation.
+- Important unmet requirements and other important concerns or uncertainties.
 - Employer flexibility evidence or uncertainty.
 - Career transition considerations.
 - Assessment confidence.
 - Relevant source information.
-- Experience requirement priority and accepted alternatives, assessed separately.
+- Experience requirement priority, candidate evidence and accepted alternatives, assessed separately.
 - Session-level discovery summary and accounting.
 
 Do not present discovery results as recommendations without evaluation.
 
 Zero qualifying recommendations is an acceptable result.
+
+### Routine run boundaries
+
+Resume intelligence is an optional capability, not a routine step. Run it only when the user explicitly requests it. A routine job-search or discovery run must not automatically invoke resume analysis or propose resume changes.
+
+Gmail reporting is optional and not automatic. Run it only when the user explicitly requests a Gmail report and has authorised it for that particular run. An observation-period arrangement, where one exists, governs how and when Gmail may be used; it is not permission to send a report on every run. After the observation period, Gmail remains off unless explicitly re-authorised.
+
+Google Sheets remains the primary opportunity tracker. Routine job-search runs must not automatically invoke resume intelligence or Gmail reporting.
 
 ## 6. Resume and candidate data
 
@@ -192,15 +214,15 @@ It must not independently:
 
 - Submit job applications.
 - Upload candidate documents to employers.
-- Send emails or recruiter messages, except for curated Gmail opportunity reports covered by the candidate's specific pre-authorisation.
+- Send emails or recruiter messages, except for curated Gmail opportunity reports the user has explicitly requested and authorised for that particular run.
 - Modify the original resume.
 - Share or delete candidate files.
 - Overwrite candidate-managed records.
 - Make commitments on the candidate's behalf.
 
-Obtain explicit candidate approval before consequential or externally visible actions, except for routine authorised Google Sheets tracker operations and curated Gmail reporting covered by the candidate's specific pre-authorisation.
+Obtain explicit candidate approval before consequential or externally visible actions, except for routine authorised Google Sheets tracker operations and curated Gmail reports the user has explicitly requested and authorised for that run.
 
-Gmail reporting must remain within its authorised reporting scope, configured recipient and observation period. Require explicit candidate authorisation before reactivating it after the observation period.
+Gmail reporting must remain within its authorised scope, any authorised recipient and observation arrangement once supplied, and the applicable authorisation boundaries. Require explicit candidate authorisation before reactivating it after the observation period.
 
 Follow `references/safety-and-approvals.md`.
 
@@ -208,7 +230,9 @@ Follow `references/safety-and-approvals.md`.
 
 Use Google Sheets as the primary structured opportunity tracker.
 
-Use Gmail for curated opportunity reports only when reporting is enabled and covered by the candidate's specific pre-authorisation. Follow the initial observation period and subsequent disabling arrangement defined in the reporting and safety reference documents.
+Gmail reporting is optional and not automatic. Use it only when the user explicitly requests a Gmail report for that run and has authorised it for that run. Gmail is unconfigured until the required settings and authorisation are supplied; the current configuration contains no Gmail block. An observation-period arrangement, where one exists, governs how and when Gmail may be used while it is active. It is not permission to send a report on every routine run, and after the observation period Gmail remains off unless explicitly re-authorised.
+
+Follow `references/safety-and-approvals.md` for the authorisation boundaries.
 
 Respect the reporting configuration, preserve candidate-managed columns and avoid duplicate records.
 

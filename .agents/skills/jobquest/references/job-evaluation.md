@@ -50,22 +50,28 @@ First, classify the priority of each job requirement:
 - **Desirable:** Beneficial but not presented as a condition.
 - **Unspecified:** Its importance cannot be established from available information.
 
-For experience requirements, assess two separate dimensions.
+For experience requirements, assess three separate dimensions: requirement priority, candidate evidence, and alternative experience acceptance.
 
-**Experience requirement priority:**
+**A. Requirement priority:**
 
 - **Mandatory:** The employer explicitly requires the stated experience as a condition.
 - **Preferred:** The employer expresses a preference rather than making it a strict condition.
 - **Unspecified:** Its importance cannot be established from available information.
 
-**Alternative experience and flexibility:**
+Do not turn a preferred, indicative or ambiguous experience range into a mandatory eligibility condition.
+
+**B. Candidate evidence:**
+
+Assess whether the candidate's documented experience satisfies the requirement as written. Distinguish professional employment from personal projects, internships, open-source contributions, other equivalent experience and transferable experience from another domain. Do not confuse a lack of professional software-development experience with a lack of professional experience in other domains. Projects and certifications may strengthen the assessment but do not automatically replace a mandatory professional-employment requirement.
+
+**C. Alternative experience and flexibility:**
 
 - **Flexible:** The employer explicitly indicates flexibility regarding the experience requirement.
 - **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships, portfolios or equivalent experience.
 - **Context-dependent:** The experience requirement is stated, but its practical significance may depend on actual responsibilities, demonstrated capabilities or role expectations. This does not establish employer flexibility.
 - **Unclear:** Available information is insufficient to determine whether alternatives are accepted.
 
-These are separate assessment dimensions. A mandatory experience requirement may also explicitly accept equivalent experience.
+These are separate dimensions. A mandatory experience requirement may also explicitly accept equivalent experience. Never infer flexibility or inflexibility from silence.
 
 Do not treat an unspecified requirement as flexible or assume that equivalent experience is accepted without supporting evidence.
 
@@ -186,13 +192,14 @@ However, do not ignore explicit experience requirements.
 For every significant experience requirement, determine:
 
 1. The advertised experience range or duration.
-2. Whether the requirement is mandatory, preferred, flexible, equivalent accepted, context-dependent or unclear.
-3. What responsibilities and capabilities the requirement appears intended to represent.
-4. Whether the candidate has relevant professional experience under a different job title.
-5. Whether previous responsibilities demonstrate comparable scope or complexity.
-6. Whether project-based, internship or other experience provides relevant supporting evidence.
-7. Whether the employer explicitly accepts alternative experience.
-8. Whether there is supporting evidence that the employer considers different professional backgrounds.
+2. Its priority: mandatory, preferred or unspecified.
+3. Whether alternative experience is accepted or flexibility is established: flexible, equivalent accepted, context-dependent or unclear.
+4. What responsibilities and capabilities the requirement appears intended to represent.
+5. Whether the candidate has relevant professional experience under a different job title.
+6. Whether previous responsibilities demonstrate comparable scope or complexity.
+7. Whether project-based, internship or other experience provides relevant supporting evidence.
+8. Whether the employer explicitly accepts alternative experience.
+9. Whether there is supporting evidence that the employer considers different professional backgrounds.
 
 ### 5.1 Contextual experience assessment
 
@@ -251,6 +258,68 @@ Where employer flexibility is unknown, state that clearly.
 A candidate may demonstrate relevant capabilities while still facing an uncertain or mandatory eligibility requirement.
 
 Refer to `employer-research.md` for detailed employer flexibility research and evidence classification.
+
+### 5.4 Mandatory experience requirements, candidate evidence and alternative acceptance
+
+A stated years-of-experience range is evidence about what the employer is screening for. It is not, by itself, a finding of unsuitability. An advertised range that exceeds the candidate's professional technical experience must not automatically cause rejection or a Not suitable determination. Equally, an explicit requirement must not be treated as optional or informal: do not ignore it because the candidate has relevant capability.
+
+A numerical years-of-experience mismatch alone is not sufficient evidence to establish unsuitability. Before an experience-based Not suitable determination, assess the purpose of the requirement and the role it supports:
+
+- what the employer expects the candidate to have accomplished;
+- the actual responsibilities, seniority and scope of the role;
+- the technical expectations and any mandatory qualifications, licences or certifications;
+- what alternative experience, qualifications or evidence the employer accepts, if anything;
+- whether the candidate's professional experience under a different title demonstrates comparable scope or complexity.
+
+Evaluate three separate dimensions.
+
+#### A. Requirement priority
+
+Establish whether the experience requirement is Mandatory, Preferred or Unspecified from the listing's wording and context.
+
+- **Mandatory:** The listing explicitly requires the experience as a condition of the role.
+- **Preferred:** The listing expresses a preference rather than a strict condition.
+- **Unspecified:** The listing does not provide enough evidence to establish whether the requirement is mandatory or optional.
+
+Do not turn a preferred, indicative or ambiguous experience range into a mandatory eligibility condition. A range such as "2-5 years" is not automatically a hard floor; it is mandatory only where the listing's wording and context present it as a requirement. Where the listing does not establish that a requirement is genuinely mandatory, preserve that uncertainty and do not reject the opportunity on the basis of an assumed threshold.
+
+#### B. Candidate evidence
+
+Assess whether the candidate's documented experience satisfies the requirement as written.
+
+Distinguish:
+
+- professional employment;
+- personal projects;
+- internships and academic work;
+- open-source contributions;
+- other forms of equivalent experience;
+- transferable experience from another domain.
+
+Do not confuse a lack of professional software-development experience with a lack of professional experience in other domains. Relevant experience under a different job title, industry or function may demonstrate comparable scope or complexity. Projects, internships, certifications and transferable experience may strengthen an assessment, but they do not automatically replace a mandatory professional-employment requirement; whether they can substitute depends on the requirement, the evidence and the employer's stated acceptance. A capability the candidate has not performed professionally is not thereby a confirmed gap, just as project-based capability does not by itself establish professional experience.
+
+#### C. Alternative experience acceptance
+
+Use evidence from the employer or job listing to classify the position on alternative experience:
+
+- **Flexible:** The employer explicitly indicates flexibility regarding the experience requirement.
+- **Equivalent accepted:** The employer explicitly accepts alternative evidence, such as projects, internships, portfolios, open-source contributions or equivalent experience.
+- **Context-dependent:** The requirement is stated, but its practical significance may depend on responsibilities, demonstrated capabilities or role expectations. This does not establish employer flexibility.
+- **Unclear:** The available information is insufficient to determine whether alternatives are accepted.
+
+Never infer flexibility from silence, and never infer inflexibility from silence. The absence of a permissive statement is not evidence of refusal; the absence of a restrictive statement is not evidence of willingness.
+
+#### Combining the dimensions
+
+A Not suitable determination on experience grounds requires a genuine mandatory eligibility condition that is demonstrably unmet after this assessment. The test is whether the condition is genuinely mandatory and unmet, not whether the advertised years differ from the candidate's.
+
+- Where the requirement is not established as mandatory, or is genuinely ambiguous, preserve the uncertainty. Do not reject the opportunity on an assumed threshold. Record the priority as Unspecified and the alternative-experience position as Unclear where that is what the evidence supports.
+- Where the requirement is clearly mandatory and the documented record categorically fails it, a Not suitable determination may be supported without establishing that the employer rejects alternative evidence. The finding is that the candidate does not meet the stated condition; it is not a finding about employer policy.
+- Uncertainty about alternative acceptance is outcome-determinative when the candidate's documented evidence could plausibly satisfy the requirement through an alternative form of experience. In that case, preserve uncertainty rather than assuming either flexibility or inflexibility.
+- Where the documented record categorically fails an explicit mandatory minimum, uncertainty about alternative acceptance does not, by itself, require an Insufficient information classification.
+- Keep suitability and confidence separate. A Not suitable determination may be supported by limited evidence; record the confidence level separately rather than implying reliability from the outcome.
+
+Where the listing does not provide enough evidence to establish whether the requirement is genuinely mandatory, or whether the candidate's evidence could satisfy it through an alternative, preserve that uncertainty. Do not invent employer flexibility, and do not reject the opportunity. Missing evidence about a requirement is not evidence that the requirement is absent, that alternatives are accepted, or that the requirement is satisfied.
 
 ## 6. Evaluate qualifications and eligibility
 
@@ -387,6 +456,8 @@ Do not automatically classify an opportunity as unsuitable because it represents
 
 Distinguish genuine mandatory eligibility barriers from gaps, uncertainties and development requirements.
 
+Where experience is the basis for a Not suitable determination, apply §5.4. A numerical years-of-experience mismatch alone is not sufficient, and an unmet requirement that cannot be established as genuinely mandatory must not be treated as disqualifying.
+
 When an opportunity matches an explicitly excluded role profile based on its actual responsibilities, do not present it as a recommendation merely because its title or technology stack otherwise appears relevant.
 
 Do not promote a low-alignment opportunity simply to increase the number of recommendations.
@@ -444,7 +515,7 @@ Maintain a structured evaluation record for every opportunity considered for rec
 Include:
 
 - Job title and hiring company.
-- Job listing URL.
+- Job listing URL, its source type and its verification status.
 - Job description availability.
 - Job description source.
 - Other information sources consulted.

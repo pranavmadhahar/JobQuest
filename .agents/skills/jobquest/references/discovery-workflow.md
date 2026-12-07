@@ -71,7 +71,8 @@ For each opportunity, capture available information such as:
 - Job title
 - Actual hiring company
 - Job description or source summary
-- Original job URL
+- Original job posting URL, identifying whether it is the original employer careers-page URL, a job-board listing URL or a secondary source
+- Job posting URL verification status: verified, available but not verified, unavailable, or expired/inaccessible
 - Location and work arrangement
 - Employment type
 - Advertised experience requirements
@@ -86,7 +87,7 @@ For each opportunity, capture available information such as:
 - Listing status
 - Original discovery date, for existing opportunities
 
-Preserve the original source URL and distinguish verified information from information that is missing or inferred.
+Preserve the original source URL and its verification status, and distinguish verified information from information that is missing or inferred.
 
 Do not discard an opportunity merely because some fields are unavailable.
 
@@ -112,9 +113,11 @@ For each distinct opportunity:
 5. Record missing, inaccessible, or incomplete information.
 6. If the job description is unavailable, inspect relevant linked employer information where useful.
 
-For experience requirements, separately assess requirement priority and alternative experience acceptance. Do not combine these into a single classification.
+Record the URL source and verification status. Prefer the original employer careers-page URL; otherwise use the original job-board listing URL. Never invent, reconstruct or guess a URL. Verify that it opens the intended posting whenever technically possible and record whether it is verified, available but not verified, unavailable, or expired/inaccessible. If only a secondary source or search-result URL is available, identify it as such and never present a search-results page as the original posting. Do not discard an opportunity merely because its URL cannot be verified.
 
-Follow the two-dimensional experience assessment and employer-flexibility evidence classifications defined in `job-evaluation.md`.
+For experience requirements, separately assess requirement priority, candidate evidence and alternative experience acceptance. Do not combine these into a single classification.
+
+Follow the three-dimensional experience assessment and employer-flexibility evidence classifications defined in `job-evaluation.md`.
 
 Do not substitute a generic company description for a missing job description.
 
@@ -141,9 +144,9 @@ Do not reject a potentially relevant opportunity solely because its advertised y
 
 Equally, do not assume that projects, certifications, or transferable experience automatically satisfy a professional experience requirement.
 
-Assign a suitability outcome and confidence level, explain the supporting evidence, and record important gaps and uncertainties.
+Assign a suitability outcome and confidence level, explain the supporting evidence, record important gaps and uncertainties, and retain the job posting URL and its verification status in the evaluation record.
 
-Keep suitability, assessment confidence, experience requirement priority, alternative experience acceptance, and employer-flexibility evidence as distinct assessment dimensions.
+Keep suitability, assessment confidence, experience requirement priority, candidate evidence, alternative experience acceptance, and employer-flexibility evidence as distinct assessment dimensions.
 
 Do not use confidence as a substitute for suitability or assume that a high-confidence assessment means the opportunity is suitable.
 
@@ -170,10 +173,12 @@ Do not conduct extensive employer research for every discovered listing.
 
 ## 10. Curate and rank opportunities
 
+Evaluation precedes curation and exclusion. No opportunity may be excluded from the recommended shortlist, treated as unsuitable for triage purposes, or dropped before it has passed through the common evaluation process. Curation acts on evaluated outcomes; it is not a pre-evaluation filter.
+
 Bring together the evaluated opportunities from all enabled discovery dimensions.
 
 1. Consolidate confirmed duplicates while retaining useful source references.
-2. Exclude clearly unsuitable opportunities from the recommended shortlist, while retaining useful exploratory findings separately where appropriate.
+2. Exclude from the recommended shortlist only opportunities that have completed evaluation and were determined Not suitable, including a demonstrably unmet mandatory eligibility condition assessed under `job-evaluation.md` §5.4, while retaining useful exploratory findings separately where appropriate. The condition must be established as mandatory and demonstrably unmet; an assumed threshold, an inferred employer refusal or a numerical mismatch alone is not sufficient.
 3. Prioritise relevance and evidence quality over quantity.
 4. Consider suitability, confidence, freshness, candidate preferences, and practical constraints.
 5. Preserve promising stretch opportunities when their potential is supported by evidence.
@@ -188,7 +193,7 @@ Do not interpret the ranking as a decision about the candidate's long-term caree
 Prepare a consistent result for each recommended opportunity, including:
 
 - Role and employer
-- Original job link
+- Direct original job posting URL, or explicit unavailable status, with URL verification status and URL source type
 - Source and discovery dimension
 - Location and work arrangement
 - Job description availability

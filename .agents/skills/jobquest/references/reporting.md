@@ -21,9 +21,9 @@ These fields are maintained for every opportunity.
 |---|---|
 | Job Title | Advertised position title |
 | Location | Job location |
-| Job URL | Original job listing URL |
-| Suitability | Strong match, Good potential, Stretch opportunity, Low alignment, Not suitable, or Insufficient information |
-| Listing Status | Open, Closed, Expired, Removed, or Unverified |
+| Job URL | Original job posting URL |
+| Job URL Source | Original employer careers page, job board, secondary source or search result |
+| Job URL Verification Status | Verified; available but not verified; unavailable; expired or inaccessible |
 
 ### Configurable fields
 
@@ -46,6 +46,8 @@ These fields are controlled by `reporting.google_sheets` in `preferences.yaml`.
 | `last_verified` | Last Verified | Date the listing was last checked |
 | `suitability` | Suitability | Overall suitability classification |
 | `listing_status` | Listing Status | Current status of the job listing |
+| Suitability | Strong match, Good potential, Stretch opportunity, Low alignment, Not suitable, or Insufficient information |
+| Listing Status | Open, Closed, Expired, Removed, or Unverified |
 
 A value of `true` enables the corresponding column; `false` disables it.
 
@@ -63,18 +65,20 @@ These fields are maintained by the candidate and must never be overwritten by Jo
 
 ## 3. Gmail reporting
 
-Gmail is an optional reporting channel for curated opportunity reports.
+Gmail is an optional reporting channel for curated opportunity reports. It is not a routine or automatic output of a JobQuest run, and it is not enabled by the absence of a setting.
 
-The initial rollout enables Gmail reporting for the first few daily JobQuest runs so the candidate can observe the report quality, relevance and usefulness.
+Gmail is unconfigured until the required settings and authorisation are supplied. The current configuration contains no Gmail block, so no Gmail report is sent by default. To use it, the configuration must supply an enabled state, a recipient and an observation arrangement, and the candidate must authorise Gmail for the particular run.
 
-After this observation period, the candidate may disable Gmail reporting through its configuration while retaining the implementation and settings for future reactivation.
+A configured observation period governs how and when Gmail may be used once it is active. It is not permission to send a Gmail report on every routine run. After the observation period, Gmail remains off unless the candidate explicitly re-authorises it; the implementation and settings are retained for possible reactivation.
 
 Gmail reporting must:
 
 - Include only curated opportunity recommendations and relevant session findings.
 - Avoid sending raw discovery dumps or unfiltered listings.
-- Use the configured reporting recipient.
-- Respect the Gmail reporting enabled/disabled setting.
+- Use the authorised reporting recipient once supplied.
+- Include a clickable direct job posting URL for every recommended opportunity, with its URL verification status; if the URL is unavailable or expired, state that explicitly rather than linking to a search-results page.
+- Be explicitly requested and authorised for the run in which it is sent.
+- Respect any Gmail reporting enabled/disabled setting once supplied.
 - Never send applications, recruiter messages, employer enquiries or unrelated emails.
 
 Google Sheets remains the primary opportunity tracker regardless of whether Gmail reporting is enabled.
@@ -111,6 +115,17 @@ If it is unavailable and a company website link is provided, visit the linked we
 - `Info Source`: URL of additional information used to understand the opportunity.
 - `Evaluation Source`: Identify whether the assessment used the job description, company website, listing details or a combination of sources.
 
+### Job URL
+
+- Record the original employer careers-page URL when available; otherwise record the original job-board listing URL.
+- Never invent, reconstruct or guess a URL.
+- Record whether the URL is the original employer posting, a job-board listing, a secondary source or a search result.
+- Verify that it opens the intended posting whenever technically possible. Record one of: Verified; Available but not verified; Unavailable; Expired or inaccessible.
+- If only a secondary source or search-result URL is available, identify it as such and do not present it as the original posting.
+- Do not discard an otherwise relevant opportunity merely because its URL cannot be verified. Preserve the opportunity and report the limitation.
+- When updating or revisiting an opportunity, retain the original URL. If it has expired or become inaccessible, record that status and, only if a verified replacement is available, record the replacement while preserving the original reference where possible.
+- Do not replace a verified original URL with a different source without documenting the change.
+
 ### Evaluation status
 
 - `Complete` — sufficient information was available for a meaningful assessment.
@@ -137,10 +152,11 @@ Preserve the original discovery date when an opportunity is rediscovered or upda
 Before adding an opportunity:
 
 1. Verify that the listing is accessible and appears current.
-2. Check that the application URL is available.
+2. Check that the original job posting URL is available, and record its source and verification status; distinguish a verified posting URL from an unverified or secondary link.
 3. Identify the actual hiring company, distinguishing it from recruitment agencies.
 4. Check for existing entries using the job URL, company and position.
 5. Avoid duplicate entries for the same opportunity.
+6. If the URL is unavailable, expired or only a search-result link, preserve the opportunity and report the limitation rather than discarding it.
 
 If an existing opportunity is rediscovered:
 
@@ -172,6 +188,7 @@ Every opportunity must retain enough source information to understand how it was
 JobQuest must:
 
 - Use source URLs wherever available.
+- Retain the original job posting URL and its verification status in the record and in every report.
 - Distinguish verified information from inference.
 - Disclose unavailable information.
 - Avoid fabricated company or job details.

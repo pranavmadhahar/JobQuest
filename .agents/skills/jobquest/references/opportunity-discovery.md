@@ -135,7 +135,7 @@ Prefer original employer listings when available.
 
 Recruitment agency listings may also be considered, but distinguish the agency from the actual hiring company.
 
-Record the original listing URL and relevant source information.
+Record the original posting URL, its source type and its verification status, plus relevant source information.
 
 Do not fabricate job listings, employers, application links or recruitment activity.
 
@@ -152,16 +152,33 @@ For each potentially relevant opportunity, collect available information such as
 - Location.
 - Employment type.
 - Work arrangement.
-- Job listing URL.
+- Original job posting URL.
+- Job posting URL source: original employer careers page, job board, secondary source or search result.
+- Job posting URL verification status: verified, available but not verified, unavailable, or expired/inaccessible.
 - Listing source.
 - Publication date.
 - Application deadline.
 - Job description or description URL.
 - Company website URL.
 
-Preserve the source information needed for subsequent evaluation and reporting.
+Preserve the job posting URL and its verification status, plus the source information needed for subsequent evaluation and reporting.
 
 Do not treat an incomplete listing as a fully understood opportunity.
+
+### 5.1 Job URL capture and verification
+
+Every recommended opportunity must retain and display a usable link to the original posting.
+
+1. Prefer the original employer careers-page job URL when available.
+2. Otherwise, use the original job-board listing URL.
+3. Never invent, reconstruct or guess a URL.
+4. Verify that the URL opens the intended job posting whenever technically possible.
+5. Distinguish between URL available but not verified, URL verified and leading to the intended posting, URL unavailable, and URL expired or inaccessible.
+6. If only a secondary source or search-result URL is available, identify it as such.
+7. Do not automatically discard an otherwise relevant opportunity merely because its URL cannot be verified. Preserve the opportunity and clearly report the limitation.
+8. Never present a search-results page as though it were the original job posting.
+
+Record the URL source and verification status with the opportunity and carry them through evaluation, curation, the Google Sheets tracker and any optional Gmail report. If the URL is unavailable or expired, preserve the opportunity and report the limitation explicitly rather than substituting a guessed or unrelated link.
 
 ## 6. Job description availability
 
@@ -221,7 +238,7 @@ Evaluation determines whether those opportunities are suitable for the candidate
 
 A discovered opportunity is not automatically a recommendation.
 
-Every discovered opportunity must pass through the common evaluation process before being included in the curated recommendations.
+Every discovered opportunity must pass through the common evaluation process before it is included in, or excluded from, the curated recommendations. Exclusion from the shortlist is a post-evaluation outcome, not a pre-screening filter.
 
 Maintain discovery and evaluation accounting separately so that opportunities investigated, excluded, and ultimately recommended remain distinguishable.
 
@@ -273,6 +290,7 @@ JobQuest must:
 - Distinguish professional experience from project-based experience.
 - Avoid excessive or irrelevant research.
 - Preserve source information.
+- Preserve and verify the original job posting URL; never present a search-results page as the original posting.
 - Avoid duplicate and outdated opportunities.
 - Disclose uncertainty and missing information.
 - Never fabricate employer demand or candidate suitability.
