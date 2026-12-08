@@ -1,0 +1,8 @@
+{
+  "google_sheets": {
+    "enabled": true,
+    "spreadsheet_id": "",
+    "tracker_sheet": "Tracker",
+    "run_history_sheet": "Run History"
+  }
+}

@@ -159,23 +159,12 @@ reporting:
     record_evaluation_basis: true
     record_assessment_completeness: true
 
-  # Fields to maintain in the Google Sheets job tracker.
+  # The Tracker/Run History schema is fixed in reporting.md.
+  # Spreadsheet ID and worksheet names are local-only in config/examples/sheets.example.json.
+  # Normal runs use the existing spreadsheet and never create a replacement.
+  # Set spreadsheet_id locally; an empty ID stops normal runs with an error.
   google_sheets:
-    listing_src: true
-    company: true
-    job_desc: true
-    jd_src: true
-    company_site: true
-    company_reviewed: true
-    info_src: true
-    eval_src: true
-    eval_status: true
-    posted_date: true
-    discovered_date: true
-    deadline: true
-    last_verified: true
-    suitability: true
-    listing_status: true
+    enabled: true
 
   explain:
     suitability: true

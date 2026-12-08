@@ -47,8 +47,9 @@ Use the configured Google Workspace integration only for its intended JobQuest f
 - Update JobQuest-managed fields.
 - Preserve candidate-managed application and follow-up information.
 - Do not delete existing records or overwrite candidate-managed data.
+- Use only the configured persistent spreadsheet; do not create a new spreadsheet during a normal run. If the configured spreadsheet is missing, invalid, or inaccessible, stop and report rather than creating a replacement.
 
-These tracker operations are authorised JobQuest functions; they do not permit modification of candidate-managed fields or unrelated spreadsheet data.
+These tracker operations are authorised for the existing configured spreadsheet; they do not permit modification of candidate-managed fields or unrelated spreadsheet data, and they do not include creating a replacement spreadsheet.
 
 ### Google Docs
 

@@ -38,6 +38,7 @@ Before performing JobQuest activities, load:
 
 - `config/local/candidate.yaml`
 - `config/local/preferences.yaml`
+- `config/local/sheets.json` when Google Sheets reporting is enabled
 
 Use the corresponding example templates in `config/examples/` only as schema references.
 
@@ -156,7 +157,13 @@ Follow `references/resume-intelligence.md`.
 
 ### Step 7 — Update reporting destinations
 
-Maintain the configured Google Sheets job tracker and prepare curated reports according to reporting preferences. Google Sheets remains the primary tracker. Gmail is optional and runs only on explicit request and authorisation for that run. Preserve the original job posting URL and its verification status in every tracker entry and report.
+Maintain the persistent `JobQuest Tracker` spreadsheet. It must contain exactly the `Tracker` and `Run History` worksheets, with the fixed 22-column and 20-column schemas in `references/reporting.md`. Reuse the same spreadsheet across runs; never create a new spreadsheet per run. The `Run Date` column is populated automatically with the run start timestamp in `YYYY-MM-DD HH:MM:SS` (Asia/Kolkata) for successful, partial, and failed records.
+
+The production spreadsheet is created only once, during initial setup, by an explicitly approved initialization or test operation. Its spreadsheet ID and worksheet names are stored in `config/local/sheets.json`. Every normal discovery or synchronization run must use that existing spreadsheet ID and append to the existing worksheets. If the ID is missing, invalid, or inaccessible, stop and report the problem; never create a replacement. `init` configures an existing spreadsheet and never creates one; `create` is the only script creation path, requires `--confirm-create-new-spreadsheet` for an approved initialization/test operation, rejects empty or duplicate worksheet names before creating, and prints the new spreadsheet ID and URL immediately after the creation response so a later formatting failure can be recovered.
+
+Append new opportunities, update previously discovered opportunities in place without duplicates, preserve `Application Status`, `Notes`, and `Date Discovered`, and append one append-only Run History record per complete `sync` execution with that automatic `Run Date` timestamp. Standalone `upsert` is a lower-level operation and does not append a Run History record; `run-history` explicitly appends a supplied record. Preserve the existing Job URL and its verification status when a different URL is supplied, and flag the discrepancy for manual review rather than silently replacing the URL. The three URL fields are core and always included.
+
+Gmail is optional and remains out of scope for this implementation; it runs only on explicit request and authorisation for that run. Prepare curated reports according to reporting preferences. Preserve the original job posting URL and its verification status in every tracker entry and report.
 
 Preserve candidate-managed information and existing application progress.
 
@@ -228,7 +235,9 @@ Follow `references/safety-and-approvals.md`.
 
 ## 8. Reporting
 
-Use Google Sheets as the primary structured opportunity tracker.
+Use Google Sheets as the primary structured opportunity tracker. The persistent `JobQuest Tracker` spreadsheet contains the `Tracker` and `Run History` worksheets. Reuse the same spreadsheet across runs, apply the fixed 22-column Tracker and 20-column Run History schemas, append one Run History record per complete `sync` execution with the automatic `Run Date` timestamp (`YYYY-MM-DD HH:MM:SS`, Asia/Kolkata), and never overwrite `Application Status`, `Notes`, or `Date Discovered` on updates. Standalone `upsert` is a lower-level operation and does not append a Run History record; `run-history` explicitly appends a supplied record. Preserve the existing Job URL and its verification status when a different URL is supplied, and flag the discrepancy for manual review rather than silently replacing it. The three URL fields are always present.
+
+The spreadsheet ID is local-only in `config/local/sheets.json`. Normal runs use that existing ID and never create a new spreadsheet. If it is missing, invalid, or inaccessible, stop and report the problem; never silently create a replacement. Only an explicitly approved initialization or test operation may create another spreadsheet.
 
 Gmail reporting is optional and not automatic. Use it only when the user explicitly requests a Gmail report for that run and has authorised it for that run. Gmail is unconfigured until the required settings and authorisation are supplied; the current configuration contains no Gmail block. An observation-period arrangement, where one exists, governs how and when Gmail may be used while it is active. It is not permission to send a report on every routine run, and after the observation period Gmail remains off unless explicitly re-authorised.
 

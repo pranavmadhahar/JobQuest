@@ -2,12 +2,13 @@
 
 ## 1. Configuration files
 
-JobQuest uses two YAML configuration files:
+JobQuest uses candidate and preferences configuration, plus a local Google Sheets configuration file.
 
 | File | Purpose |
 |---|---|
 | `candidate.yaml` | Candidate background, education, professional history, technical capabilities, projects and career interests |
 | `preferences.yaml` | Job-search preferences, discovery settings, evaluation criteria and reporting options |
+| `sheets.json` (local) | Google Sheets spreadsheet ID and worksheet names; local-only and ignored |
 
 Example templates are maintained in:
 
@@ -15,10 +16,12 @@ Example templates are maintained in:
 config/
 ├── examples/
 │   ├── candidate.example.yaml
-│   └── preferences.example.yaml
+│   ├── preferences.example.yaml
+│   └── sheets.example.json
 └── local/
     ├── candidate.yaml
-    └── preferences.yaml
+    ├── preferences.yaml
+    └── sheets.json
 ```
 
 The example files provide the initial configuration structure. The local files contain the candidate's actual information and preferences.
@@ -276,7 +279,7 @@ Keep the following assessment dimensions separate:
 
 A strong suitability assessment does not automatically imply high confidence, and limited confidence does not necessarily mean poor suitability.
 
-JobQuest may classify opportunities as strong matches, good potential, stretch opportunities, low alignment, not suitable or insufficient information, while separately expressing assessment confidence.
+JobQuest may classify opportunities as `Good potential`, `Not suitable`, `Insufficient information`, or `Excluded by role profile`, while separately expressing assessment confidence.
 
 JobQuest must explain its reasoning rather than relying solely on labels or scores.
 
@@ -290,11 +293,21 @@ Refer to `job-evaluation.md` for the complete evaluation procedure.
 
 Use `reporting` to determine which information is included in reports and Google Sheets.
 
-Respect the configured Google Sheets field flags.
+The Google Sheets schema is fixed: the `Tracker` worksheet has 22 columns and `Run History` has 20 columns, as defined in `reporting.md`. The three URL fields — `Job Source(s)`, `Job URL`, and `URL Verification Status` — are always present and are not optional toggles. Do not enable or disable individual Tracker columns through `preferences.yaml`.
 
-A disabled optional field must not be populated merely because information is available.
+The spreadsheet ID and worksheet names are local-only settings in `config/local/sheets.json` (or the equivalent example template). The spreadsheet must be reused across runs; do not create a new one per run.
 
-Preserve candidate-managed application tracking information.
+#### Persistent spreadsheet lifecycle
+
+- **One production spreadsheet, created once.** The real `JobQuest Tracker` spreadsheet is created only once during initial setup, by an explicitly approved initialization or test operation. Normal runs never create it.
+- **Local-only ID.** The spreadsheet ID and worksheet names are stored in the ignored `config/local/sheets.json`. The example template intentionally leaves `spreadsheet_id` empty; set it locally and do not commit the real ID.
+- **Normal runs use the existing spreadsheet.** `verify` is read-only. `sync` is the complete workflow: it upserts opportunities and then appends one Run History record. Standalone `upsert` is lower-level and does not append a Run History record; `run-history` explicitly appends a supplied record. New opportunities append to `Tracker`; previously discovered opportunities update in place; Run History is append-only and receives one record per complete `sync` execution.
+- **Run History failure handling.** If Tracker writes succeed but the Run History append fails, the command prints the successful Tracker summary and attempts one `Partial` record guarded by the run ID; it does not retry Tracker writes. If no Run History record can be written, it reports that explicitly rather than claiming the full run completed.
+- **Never create a replacement.** If the ID is missing, invalid, or the spreadsheet is inaccessible, stop and report the problem. Normal commands never call the spreadsheet-create operation and must not silently create a replacement.
+- **Approved creation only.** Only an explicitly approved initialization or test operation may create another spreadsheet. The script's `create` command requires `--confirm-create-new-spreadsheet`, rejects empty or duplicate worksheet names before creating, and prints the new spreadsheet ID and URL immediately after the creation response so a later formatting failure can be recovered. `init` never creates. Normal commands reject a non-default `--config` and `--spreadsheet-id`, `--tracker-sheet`, and `--run-history-sheet` overrides unless `--allow-spreadsheet-override` is passed.
+- **Recovery.** If the configured spreadsheet is unavailable, fix the ID or permissions, or run the approved initialization/test procedure to create a new spreadsheet only when that is intentional. Do not let normal tooling create one silently.
+
+Preserve candidate-managed fields (`Application Status` and `Notes`) and the original `Date Discovered` on every update. Run History is append-only. The script writes `Run Date` automatically as the run start timestamp in `YYYY-MM-DD HH:MM:SS` (Asia/Kolkata) for successful, partial, and failed records it writes.
 
 Refer to `reporting.md` for the complete reporting and spreadsheet rules.
 
