@@ -182,6 +182,7 @@ def build_blocked_result(
     }
 
 
+
 def execute_api_request(
     *,
     url: str,
@@ -190,6 +191,7 @@ def execute_api_request(
     transport: Callable,
     method: str = "GET",
     timeout: int = DEFAULT_TIMEOUT,
+    success_statuses: tuple = (200,),
 ) -> dict:
     """Execute one authenticated Apify API request."""
 
@@ -211,7 +213,9 @@ def execute_api_request(
         timeout=timeout,
         method=method,
         headers=headers,
+        success_statuses=success_statuses,
     )
+
 
 
 def start_actor_run(
@@ -290,6 +294,7 @@ def start_actor_run(
         transport=transport,
         method="POST",
         timeout=timeout,
+        success_statuses=(200, 201),
     )
 
     result["quota_usage"] = quota_usage
