@@ -442,13 +442,10 @@ Produce a clear overall assessment based on the evidence.
 
 Use these outcome categories:
 
-- **Strong match:** The candidate demonstrates substantial alignment with the role's important requirements.
-- **Good potential:** The candidate demonstrates meaningful alignment, with some partial matches or manageable gaps.
-- **Stretch opportunity:** The candidate has relevant capabilities, but significant experience, responsibility or technical gaps remain.
-- **Low alignment:** The candidate has limited supporting evidence for the role's important requirements.
-- **Not suitable:** The opportunity substantially conflicts with an explicit exclusion based on its actual responsibilities, a mandatory eligibility condition is demonstrably unmet, or available evidence establishes a fundamental mismatch.
-
-Use **Insufficient information** when the available listing or candidate evidence is too limited to support a meaningful determination.
+- **Good potential:** The candidate demonstrates meaningful alignment, with some partial matches or manageable gaps. Substantial alignment or credible stretch potential is expressed within this category, with the specifics captured in the experience assessment and match explanation.
+- **Not suitable:** A mandatory eligibility condition is demonstrably unmet, available evidence establishes a fundamental mismatch, or the opportunity otherwise substantially conflicts with the candidate's profile.
+- **Excluded by role profile:** The opportunity matches an explicitly excluded role profile based on its actual responsibilities and is not presented as a recommendation.
+- **Insufficient information:** The available listing or candidate evidence is too limited to support a meaningful determination.
 
 A stretch opportunity may still be worth presenting when it offers a credible career direction, but explain the risks and gaps.
 
@@ -458,9 +455,9 @@ Distinguish genuine mandatory eligibility barriers from gaps, uncertainties and 
 
 Where experience is the basis for a Not suitable determination, apply §5.4. A numerical years-of-experience mismatch alone is not sufficient, and an unmet requirement that cannot be established as genuinely mandatory must not be treated as disqualifying.
 
-When an opportunity matches an explicitly excluded role profile based on its actual responsibilities, do not present it as a recommendation merely because its title or technology stack otherwise appears relevant.
+When an opportunity matches an explicitly excluded role profile based on its actual responsibilities, classify it as `Excluded by role profile` and do not present it as a recommendation merely because its title or technology stack otherwise appears relevant.
 
-Do not promote a low-alignment opportunity simply to increase the number of recommendations.
+Do not broaden a weak or insufficient assessment to Good potential simply to increase the number of recommendations.
 
 Do not treat an unknown employer requirement as a confirmed disqualification.
 

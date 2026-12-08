@@ -21,6 +21,8 @@ Rules enforced here:
 - `create` is the only creation path and requires an explicit confirmation flag for an approved initialization/test operation.
 """
 
+
+
 from __future__ import annotations
 
 import argparse
@@ -34,7 +36,14 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-SKILL_SCRIPTS = Path.home() / ".hermes" / "skills" / "productivity" / "google-workspace" / "scripts"
+SKILL_SCRIPTS = (
+    Path.home()
+    / ".hermes"
+    / "skills"
+    / "productivity"
+    / "google-workspace"
+    / "scripts"
+)
 sys.path.insert(0, str(SKILL_SCRIPTS))
 
 import google_api as ga  # noqa: E402
@@ -43,19 +52,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SHEETS_CONFIG = REPO_ROOT / "config" / "local" / "sheets.json"
 
 TRACKER_HEADERS = [
-    "Job ID", "Job Title", "Company", "Location", "Work Mode", "Employment Type",
-    "Experience Required", "Key Skills", "Salary", "Job Source(s)", "Job URL",
-    "URL Verification Status", "Date Discovered", "Suitability", "Confidence",
-    "Experience Assessment", "Match Explanation", "Key Gaps", "Company Research",
-    "Research Sources", "Application Status", "Notes",
+    "Job ID", "Job Title", "Company", "Location", "Work Mode",
+    "Employment Type", "Experience Required", "Key Skills", "Salary",
+    "Job Source(s)", "Job URL", "URL Verification Status",
+    "Date Discovered", "Suitability", "Confidence",
+    "Experience Assessment", "Match Explanation", "Key Gaps",
+    "Company Research", "Research Sources", "Application Status", "Notes",
 ]
 
 RUN_HEADERS = [
     "Run ID", "Run Date", "Run Status", "Candidate Profile Version",
-    "Sources Configured", "Sources Successfully Searched", "Sources With Errors",
-    "Jobs Discovered", "Jobs Evaluated", "Good Potential", "Not Suitable",
-    "Insufficient Information", "Excluded by Role Profile", "Jobs Recommended",
-    "New Opportunities", "Previously Known Opportunities", "Google Sheets Status",
+    "Sources Configured", "Sources Successfully Searched",
+    "Sources With Errors", "Jobs Discovered", "Jobs Evaluated",
+    "Good Potential", "Not Suitable", "Insufficient Information",
+    "Excluded by Role Profile", "Jobs Recommended", "New Opportunities",
+    "Previously Known Opportunities", "Google Sheets Status",
     "Gmail Status", "Errors and Limitations", "Run Summary",
 ]
 
@@ -65,13 +76,16 @@ URL_VALUES = [
     "Unavailable",
     "Expired or inaccessible",
 ]
+
 SUITABILITY_VALUES = [
     "Good potential",
     "Not suitable",
     "Insufficient information",
     "Excluded by role profile",
 ]
+
 CONFIDENCE_VALUES = ["High", "Medium", "Low"]
+
 APPLICATION_VALUES = [
     "Not Reviewed",
     "Interested",
@@ -88,18 +102,9 @@ TRACKER_DATA_RANGE = "A1:V"
 RUN_DATA_RANGE = "A1:T"
 
 
-class JobQuestSheetsError(Exception):
-    """Base error for predictable user-facing failures."""
-
-
-class AmbiguousMatch(JobQuestSheetsError):
-    def __init__(self, candidates: list[int]):
-        self.candidates = candidates
-        super().__init__(f"ambiguous match at rows {candidates}")
-
-
 def fail(message: str) -> None:
-    raise JobQuestSheetsError(message)
+    """Raise a standard exception for predictable user-facing failures."""
+    raise RuntimeError(message)
 
 
 def load_json(path: str | Path) -> Any:
@@ -119,8 +124,11 @@ def load_json(path: str | Path) -> Any:
 SPREADSHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
 
 
-def validate_spreadsheet_id(spreadsheet_id: str | None, config_path: str | Path) -> str:
-    """Validate the configured spreadsheet ID without ever creating a replacement."""
+def validate_spreadsheet_id(
+    spreadsheet_id: str | None,
+    config_path: str | Path,
+) -> str:
+    """Validate the configured spreadsheet ID without creating a replacement."""
     value = str(spreadsheet_id or "").strip()
     if not value:
         fail(
@@ -138,26 +146,36 @@ def validate_spreadsheet_id(spreadsheet_id: str | None, config_path: str | Path)
     return value
 
 
-def spreadsheet_error(exc: Exception, spreadsheet_id: str) -> JobQuestSheetsError:
+def spreadsheet_error(
+    exc: Exception,
+    spreadsheet_id: str,
+) -> RuntimeError:
     """Build a clear error for a configured spreadsheet that cannot be accessed."""
     response = getattr(exc, "resp", None)
     status = getattr(response, "status", None)
     if status is None:
         status = getattr(response, "status_code", None)
+
     if status in (404, 410):
         reason = "was not found"
     elif status in (401, 403):
         reason = "is not accessible"
     else:
         reason = "is inaccessible"
+
     status_text = f"HTTP {status}" if status else "the connection failed"
     original = str(exc).strip()
-    detail = "" if status in (404, 410, 401, 403) or not original else f" Detail: {original}"
-    return JobQuestSheetsError(
-        f"configured spreadsheet {spreadsheet_id!r} {reason} ({status_text});{detail} "
-        f"refusing to create a replacement spreadsheet. "
-        f"Check the spreadsheet ID in the local configuration or run an explicitly "
-        f"approved initialization/test operation."
+    detail = (
+        ""
+        if status in (404, 410, 401, 403) or not original
+        else f" Detail: {original}"
+    )
+
+    return RuntimeError(
+        f"configured spreadsheet {spreadsheet_id!r} {reason} ({status_text});"
+        f"{detail} refusing to create a replacement spreadsheet. "
+        "Check the spreadsheet ID in the local configuration or run an explicitly "
+        "approved initialization/test operation."
     )
 
 
@@ -170,11 +188,14 @@ def load_config(
     p = Path(config_path) if config_path else DEFAULT_SHEETS_CONFIG
     if not p.exists():
         fail(f"sheets config not found: {p}")
+
     data = load_json(p)
     gs = data.get("google_sheets", data) if isinstance(data, dict) else {}
+
     sid = spreadsheet_id or gs.get("spreadsheet_id")
     tracker = tracker_sheet or gs.get("tracker_sheet") or "Tracker"
     run_sheet = run_history_sheet or gs.get("run_history_sheet") or "Run History"
+
     sid = validate_spreadsheet_id(sid, p)
     return sid, str(tracker), str(run_sheet)
 
@@ -183,11 +204,13 @@ def enforce_normal_overrides(args: argparse.Namespace) -> None:
     """Require the production config and ID for normal discovery/sync commands."""
     if getattr(args, "allow_spreadsheet_override", False):
         return
+
     config_path = Path(getattr(args, "config", DEFAULT_SHEETS_CONFIG))
     try:
         same_config = config_path.resolve() == DEFAULT_SHEETS_CONFIG.resolve()
     except OSError:
         same_config = config_path == DEFAULT_SHEETS_CONFIG
+
     if not same_config:
         fail(
             "refusing to use a non-default configuration for a normal run. "
@@ -195,6 +218,7 @@ def enforce_normal_overrides(args: argparse.Namespace) -> None:
             "For an approved test or initialization operation, add "
             "--allow-spreadsheet-override."
         )
+
     provided = [
         name
         for name in ("spreadsheet_id", "tracker_sheet", "run_history_sheet")
@@ -217,11 +241,19 @@ def quote_sheet(name: str) -> str:
     return "'" + name.replace("'", "''") + "'"
 
 
-def read_values(service, spreadsheet_id: str, sheet: str, cell_range: str) -> list[list[Any]]:
+def read_values(
+    service,
+    spreadsheet_id: str,
+    sheet: str,
+    cell_range: str,
+) -> list[list[Any]]:
     result = (
         service.spreadsheets()
         .values()
-        .get(spreadsheetId=spreadsheet_id, range=f"{quote_sheet(sheet)}!{cell_range}")
+        .get(
+            spreadsheetId=spreadsheet_id,
+            range=f"{quote_sheet(sheet)}!{cell_range}",
+        )
         .execute()
     )
     return result.get("values", [])
@@ -273,7 +305,8 @@ def get_metadata(service, spreadsheet_id: str) -> dict[str, Any]:
                 spreadsheetId=spreadsheet_id,
                 fields=(
                     "spreadsheetId,properties(title),"
-                    "sheets(properties(sheetId,title,index,gridProperties(rowCount,columnCount,frozenRowCount)))"
+                    "sheets(properties(sheetId,title,index,"
+                    "gridProperties(rowCount,columnCount,frozenRowCount)))"
                 ),
             )
             .execute()
@@ -286,39 +319,81 @@ def pad_row(row: list[Any], width: int) -> list[Any]:
     return list(row) + [""] * max(0, width - len(row))
 
 
-def read_sheet_rows(service, spreadsheet_id: str, sheet: str, headers: list[str], data_range: str) -> list[dict[str, Any]]:
+def read_sheet_rows(
+    service,
+    spreadsheet_id: str,
+    sheet: str,
+    headers: list[str],
+    data_range: str,
+) -> list[dict[str, Any]]:
     values = read_values(service, spreadsheet_id, sheet, data_range)
     if not values:
         fail(f"sheet {sheet!r} is empty; expected a header row")
+
     actual = [str(v) if v is not None else "" for v in values[0]]
     if actual != headers:
         lines = []
-        for i, (expected, observed) in enumerate(zip(headers, actual), start=1):
+        for i, (expected, observed) in enumerate(
+            zip(headers, actual),
+            start=1,
+        ):
             if expected != observed:
-                lines.append(f"column {i}: expected {expected!r}, found {observed!r}")
+                lines.append(
+                    f"column {i}: expected {expected!r}, found {observed!r}"
+                )
         if len(actual) != len(headers):
-            lines.append(f"column count: expected {len(headers)}, found {len(actual)}")
+            lines.append(
+                f"column count: expected {len(headers)}, found {len(actual)}"
+            )
         fail(f"header mismatch in {sheet!r}; " + "; ".join(lines))
+
     rows: list[dict[str, Any]] = []
     for offset, row in enumerate(values[1:], start=2):
-        values_padded = pad_row(["" if v is None else v for v in row], len(headers))
+        values_padded = pad_row(
+            ["" if v is None else v for v in row],
+            len(headers),
+        )
         if not any(str(v).strip() for v in values_padded):
             continue
-        rows.append({"row_number": offset, "values": values_padded})
+        rows.append(
+            {
+                "row_number": offset,
+                "values": values_padded,
+            }
+        )
     return rows
 
 
-def require_header_rows(service, spreadsheet_id: str, tracker: str, run_sheet: str) -> dict[str, Any]:
+def require_header_rows(
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    run_sheet: str,
+) -> dict[str, Any]:
     meta = get_metadata(service, spreadsheet_id)
     sheets = meta.get("sheets", [])
     names = [s["properties"].get("title") for s in sheets]
+
     if names != [tracker, run_sheet]:
         fail(
             "unexpected worksheet list: "
             f"found {names!r}, expected {[tracker, run_sheet]!r}"
         )
-    read_sheet_rows(service, spreadsheet_id, tracker, TRACKER_HEADERS, TRACKER_DATA_RANGE)
-    read_sheet_rows(service, spreadsheet_id, run_sheet, RUN_HEADERS, RUN_DATA_RANGE)
+
+    read_sheet_rows(
+        service,
+        spreadsheet_id,
+        tracker,
+        TRACKER_HEADERS,
+        TRACKER_DATA_RANGE,
+    )
+    read_sheet_rows(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        RUN_HEADERS,
+        RUN_DATA_RANGE,
+    )
     return meta
 
 
@@ -339,10 +414,12 @@ def normalize_url(url: str) -> str:
     url = (url or "").strip()
     if not url:
         return ""
+
     try:
         parts = urlsplit(url)
     except ValueError:
         return url
+
     scheme = parts.scheme.lower()
     netloc = parts.netloc.lower()
     path = parts.path.rstrip("/")
@@ -350,7 +427,9 @@ def normalize_url(url: str) -> str:
         [
             (k, v)
             for k, v in parse_qsl(parts.query, keep_blank_values=True)
-            if not k.lower().startswith(("utm_", "gclid", "fbclid", "mc_cid", "mc_eid"))
+            if not k.lower().startswith(
+                ("utm_", "gclid", "fbclid", "mc_cid", "mc_eid")
+            )
         ]
     )
     return urlunsplit((scheme, netloc, path, query, ""))
@@ -367,14 +446,21 @@ def source_tokens(value: Any) -> list[str]:
         raw_items = value
     else:
         raw_items = re.split(r"[;\n]", str(value))
-    return [str(item).strip() for item in raw_items if str(item).strip()]
+    return [
+        str(item).strip()
+        for item in raw_items
+        if str(item).strip()
+    ]
 
 
 def join_sources(items: list[str]) -> str:
     return "; ".join(items)
 
 
-POSTING_ID_RE = re.compile(r"^posting\s*id\s*[:=]\s*(.+)$", re.IGNORECASE)
+POSTING_ID_RE = re.compile(
+    r"^posting\s*id\s*[:=]\s*(.+)$",
+    re.IGNORECASE,
+)
 
 
 def normalize_posting_id_token(token: str) -> str:
@@ -393,19 +479,23 @@ def source_token_key(token: str) -> str:
 def union_sources(existing: Any, raw: Any) -> str:
     items: list[str] = []
     seen: set[str] = set()
+
     for item in source_tokens(existing) + source_tokens(raw):
         key = source_token_key(item)
         if key not in seen:
             seen.add(key)
             items.append(item)
+
     return join_sources(items)
 
 
 def add_source_id(job_sources: Any, source_posting_id: Any) -> str:
     items = source_tokens(job_sources)
+
     if source_posting_id:
         canonical = f"postingId={source_posting_id}"
         normalised: list[str] = []
+
         for item in items:
             match = POSTING_ID_RE.fullmatch(item.strip())
             if match:
@@ -413,15 +503,25 @@ def add_source_id(job_sources: Any, source_posting_id: Any) -> str:
             elif item.casefold() == source_posting_id.casefold():
                 item = canonical
             normalised.append(item)
+
         items = normalised
-        if not any(source_token_key(item) == canonical.casefold() for item in items):
+
+        if not any(
+            source_token_key(item) == canonical.casefold()
+            for item in items
+        ):
             items.append(canonical)
+
     return join_sources(items)
 
 
-def source_posting_id_match(existing_sources: Any, source_posting_id: str) -> bool:
+def source_posting_id_match(
+    existing_sources: Any,
+    source_posting_id: str,
+) -> bool:
     if not source_posting_id:
         return False
+
     target = source_posting_id.casefold()
     for token in source_tokens(existing_sources):
         if token.casefold() == target:
@@ -430,6 +530,7 @@ def source_posting_id_match(existing_sources: Any, source_posting_id: str) -> bo
             return True
         if token.casefold() == f"posting id: {target}":
             return True
+
     return False
 
 
@@ -453,7 +554,9 @@ def list_or_text(raw: dict[str, Any], *names: str) -> Any:
 
 
 def generate_job_id(job_url: str) -> str:
-    digest = hashlib.sha256(normalize_url(job_url).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(
+        normalize_url(job_url).encode("utf-8")
+    ).hexdigest()
     return f"job_{digest[:20]}"
 
 
@@ -461,34 +564,66 @@ def validate_new_row(raw: dict[str, Any]) -> None:
     job_url = text_value(raw, "job_url", "Job URL")
     suitability = text_value(raw, "suitability", "Suitability")
     confidence = text_value(raw, "confidence", "Confidence")
-    url_status = text_value(raw, "url_verification_status", "URL Verification Status")
+    url_status = text_value(
+        raw,
+        "url_verification_status",
+        "URL Verification Status",
+    )
+
     if not job_url:
         fail("new opportunity requires Job URL")
+
     if not suitability:
         fail("new opportunity requires Suitability")
     if suitability not in SUITABILITY_VALUES:
-        fail(f"invalid Suitability {suitability!r}; expected one of {SUITABILITY_VALUES}")
+        fail(
+            f"invalid Suitability {suitability!r}; "
+            f"expected one of {SUITABILITY_VALUES}"
+        )
+
     if not confidence:
         fail("new opportunity requires Confidence")
     if confidence not in CONFIDENCE_VALUES:
-        fail(f"invalid Confidence {confidence!r}; expected one of {CONFIDENCE_VALUES}")
+        fail(
+            f"invalid Confidence {confidence!r}; "
+            f"expected one of {CONFIDENCE_VALUES}"
+        )
+
     if not url_status:
         fail("new opportunity requires URL Verification Status")
     if url_status not in URL_VALUES:
-        fail(f"invalid URL Verification Status {url_status!r}; expected one of {URL_VALUES}")
+        fail(
+            f"invalid URL Verification Status {url_status!r}; "
+            f"expected one of {URL_VALUES}"
+        )
 
 
 def build_new_row(raw: dict[str, Any]) -> list[Any]:
     validate_new_row(raw)
+
     job_url = text_value(raw, "job_url", "Job URL")
-    job_id = text_value(raw, "job_id", "Job ID") or generate_job_id(job_url)
-    source_posting_id = text_value(raw, "source_posting_id", "Source Posting ID")
+    job_id = (
+        text_value(raw, "job_id", "Job ID")
+        or generate_job_id(job_url)
+    )
+    source_posting_id = text_value(
+        raw,
+        "source_posting_id",
+        "Source Posting ID",
+    )
     job_sources = add_source_id(
         list_or_text(raw, "job_sources", "Job Source(s)"),
         source_posting_id,
     )
-    research_sources = list_or_text(raw, "research_sources", "Research Sources")
-    date_discovered = text_value(raw, "date_discovered", "Date Discovered") or today_iso()
+    research_sources = list_or_text(
+        raw,
+        "research_sources",
+        "Research Sources",
+    )
+    date_discovered = (
+        text_value(raw, "date_discovered", "Date Discovered")
+        or today_iso()
+    )
 
     return [
         job_id,
@@ -502,7 +637,11 @@ def build_new_row(raw: dict[str, Any]) -> list[Any]:
         text_value(raw, "salary", "Salary"),
         job_sources,
         job_url,
-        text_value(raw, "url_verification_status", "URL Verification Status"),
+        text_value(
+            raw,
+            "url_verification_status",
+            "URL Verification Status",
+        ),
         date_discovered,
         text_value(raw, "suitability", "Suitability"),
         text_value(raw, "confidence", "Confidence"),
@@ -517,21 +656,32 @@ def build_new_row(raw: dict[str, Any]) -> list[Any]:
 
 
 def find_existing_row(
-    rows: list[dict[str, Any]], raw: dict[str, Any]
-) -> dict[str, Any] | None:
+    rows: list[dict[str, Any]],
+    raw: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[int]]:
+    """Return (matching row, ambiguous row numbers).
+
+    A unique match is returned as the first tuple element.
+    No match returns (None, []).
+    Multiple matches return (None, [candidate row numbers]).
+    """
     job_id = text_value(raw, "job_id", "Job ID")
     source_id = text_value(raw, "source_posting_id", "Source Posting ID")
     job_url = normalize_url(text_value(raw, "job_url", "Job URL"))
 
     candidates: list[dict[str, Any]] = []
+
     for row in rows:
         values = row["values"]
+
         if job_id and str(values[0]).strip() == job_id:
             candidates.append(row)
             continue
+
         if source_id and source_posting_id_match(values[9], source_id):
             candidates.append(row)
             continue
+
         if job_url and normalize_url(str(values[10])) == job_url:
             candidates.append(row)
             continue
@@ -540,6 +690,7 @@ def find_existing_row(
         company = normalize_text(text_value(raw, "company", "Company"))
         title = normalize_text(text_value(raw, "job_title", "Job Title"))
         location = normalize_text(text_value(raw, "location", "Location"))
+
         if company and title and location:
             fallback = [
                 row
@@ -548,20 +699,31 @@ def find_existing_row(
                 and normalize_text(row["values"][1]) == title
                 and normalize_text(row["values"][3]) == location
             ]
+
             if len(fallback) == 1:
-                return fallback[0]
+                return fallback[0], []
+
             if len(fallback) > 1:
-                raise AmbiguousMatch([row["row_number"] for row in fallback])
+                return None, [
+                    row["row_number"]
+                    for row in fallback
+                ]
 
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], []
+
     if len(candidates) > 1:
-        raise AmbiguousMatch([row["row_number"] for row in candidates])
-    return None
+        return None, [
+            row["row_number"]
+            for row in candidates
+        ]
+
+    return None, []
 
 
 def build_update_parts(
-    existing: list[Any], raw: dict[str, Any]
+    existing: list[Any],
+    raw: dict[str, Any],
 ) -> tuple[list[Any], list[Any], bool, dict[str, Any] | None]:
     """Return (A:L values, N:T values, existing URL retained, URL change or None).
 
@@ -588,7 +750,11 @@ def build_update_parts(
     update(7, "key_skills", "Key Skills")
     update(8, "salary", "Salary")
 
-    source_posting_id = text_value(raw, "source_posting_id", "Source Posting ID")
+    source_posting_id = text_value(
+        raw,
+        "source_posting_id",
+        "Source Posting ID",
+    )
     left[9] = union_sources(
         existing[9],
         add_source_id(
@@ -600,9 +766,16 @@ def build_update_parts(
     existing_url = str(existing[10]).strip()
     new_url = text_value(raw, "job_url", "Job URL")
     existing_status = str(existing[11]).strip()
-    new_status = text_value(raw, "url_verification_status", "URL Verification Status")
-    url_changed = bool(existing_url) and bool(new_url) and (
-        normalize_url(existing_url) != normalize_url(new_url)
+    new_status = text_value(
+        raw,
+        "url_verification_status",
+        "URL Verification Status",
+    )
+
+    url_changed = (
+        bool(existing_url)
+        and bool(new_url)
+        and normalize_url(existing_url) != normalize_url(new_url)
     )
 
     # Never silently replace an existing non-empty Job URL or its status.
@@ -636,6 +809,7 @@ def build_update_parts(
         4: ("key_gaps", "Key Gaps"),
         5: ("company_research", "Company Research"),
     }
+
     for offset, names in right_update.items():
         value = text_value(raw, *names)
         if value:
@@ -662,8 +836,13 @@ def upsert_opportunities(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     rows = read_sheet_rows(
-        service, spreadsheet_id, tracker, TRACKER_HEADERS, TRACKER_DATA_RANGE
+        service,
+        spreadsheet_id,
+        tracker,
+        TRACKER_HEADERS,
+        TRACKER_DATA_RANGE,
     )
+
     summary: dict[str, Any] = {
         "seen": len(opportunities),
         "updated": 0,
@@ -676,17 +855,36 @@ def upsert_opportunities(
         "url_changes": [],
         "dry_run": dry_run,
     }
+
     processed_row_numbers: set[int] = set()
 
     for raw in opportunities:
         if not isinstance(raw, dict):
-            summary["errors"].append({"job_id": "", "error": "opportunity is not a JSON object"})
+            summary["errors"].append(
+                {
+                    "job_id": "",
+                    "error": "opportunity is not a JSON object",
+                }
+            )
             continue
+
         try:
-            match = find_existing_row(rows, raw)
+            match, ambiguous_rows = find_existing_row(rows, raw)
+
+            if ambiguous_rows:
+                summary["ambiguous"].append(
+                    {
+                        "job_id": text_value(raw, "job_id", "Job ID"),
+                        "job_url": text_value(raw, "job_url", "Job URL"),
+                        "candidate_rows": ambiguous_rows,
+                    }
+                )
+                continue
+
             if match is None:
                 row = build_new_row(raw)
                 match_row = len(rows) + 2
+
                 if not dry_run:
                     updates = append_values(
                         service,
@@ -695,21 +893,29 @@ def upsert_opportunities(
                         "A1:V",
                         [row],
                     )
-                    parsed_row = _row_from_updates(updates.get("updatedRange", ""))
+                    parsed_row = _row_from_updates(
+                        updates.get("updatedRange", "")
+                    )
                     if parsed_row is not None:
                         match_row = parsed_row
+
                 rows.append(
                     {
                         "row_number": match_row,
                         "values": pad_row(row, len(TRACKER_HEADERS)),
                     }
                 )
+
                 processed_row_numbers.add(match_row)
                 summary["appended"] += 1
+
                 if not dry_run:
                     try:
                         apply_tracker_row_validation(
-                            service, spreadsheet_id, tracker, [match_row]
+                            service,
+                            spreadsheet_id,
+                            tracker,
+                            [match_row],
                         )
                     except Exception as exc:
                         # The row is already appended. Report the validation
@@ -722,14 +928,18 @@ def upsert_opportunities(
                                 "error": str(exc),
                             }
                         )
+
             else:
                 if match["row_number"] in processed_row_numbers:
                     summary["duplicates_in_run"] += 1
                     continue
+
                 existing = match["values"]
                 left, right, url_preserved, url_change = build_update_parts(
-                    existing, raw
+                    existing,
+                    raw,
                 )
+
                 if not dry_run:
                     write_values(
                         service,
@@ -745,24 +955,22 @@ def upsert_opportunities(
                         f"N{match['row_number']}:T{match['row_number']}",
                         [right],
                     )
+
                     updated_values = list(existing)
                     updated_values[:12] = left
                     updated_values[13:20] = right
                     match["values"] = updated_values
+
                 processed_row_numbers.add(match["row_number"])
+
                 if url_preserved:
                     summary["url_preserved"] += 1
+
                 if url_change:
                     summary["url_changes"].append(url_change)
+
                 summary["updated"] += 1
-        except AmbiguousMatch as exc:
-            summary["ambiguous"].append(
-                {
-                    "job_id": text_value(raw, "job_id", "Job ID"),
-                    "job_url": text_value(raw, "job_url", "Job URL"),
-                    "candidate_rows": exc.candidates,
-                }
-            )
+
         except Exception as exc:  # noqa: BLE001 - report per-row and continue
             summary["errors"].append(
                 {
@@ -780,8 +988,10 @@ def build_run_row(record: dict[str, Any]) -> list[Any]:
         return pick(record, *names)
 
     gmail_status = value("gmail_status", "Gmail Status") or "Out of scope"
+
     return [
-        value("run_id", "Run ID") or f"RUN-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
+        value("run_id", "Run ID")
+        or f"RUN-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
         value("run_date", "Run Date") or run_timestamp(),
         value("run_status", "Run Status") or "Completed",
         value("candidate_profile_version", "Candidate Profile Version"),
@@ -805,34 +1015,65 @@ def build_run_row(record: dict[str, Any]) -> list[Any]:
 
 
 def append_run_history(
-    service, spreadsheet_id: str, run_sheet: str, record: dict[str, Any]
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    record: dict[str, Any],
 ) -> dict[str, Any]:
     row = build_run_row(record)
     if len(row) != len(RUN_HEADERS):
-        fail(f"internal error: run row has {len(row)} columns, expected {len(RUN_HEADERS)}")
-    return append_values(service, spreadsheet_id, run_sheet, "A1:T", [row])
+        fail(
+            f"internal error: run row has {len(row)} columns, "
+            f"expected {len(RUN_HEADERS)}"
+        )
+    return append_values(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        "A1:T",
+        [row],
+    )
 
 
 def run_history_has_run_id(
-    service, spreadsheet_id: str, run_sheet: str, run_id: str | None
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    run_id: str | None,
 ) -> bool:
     """Return True if a Run History row already carries this run ID."""
     if not run_id:
         return False
+
     rows = read_sheet_rows(
-        service, spreadsheet_id, run_sheet, RUN_HEADERS, RUN_DATA_RANGE
+        service,
+        spreadsheet_id,
+        run_sheet,
+        RUN_HEADERS,
+        RUN_DATA_RANGE,
     )
     target = str(run_id).strip()
-    return any(str(row["values"][0]).strip() == target for row in rows)
+    return any(
+        str(row["values"][0]).strip() == target
+        for row in rows
+    )
 
 
 def cmd_init(args: argparse.Namespace) -> int:
     spreadsheet_id, tracker, run_sheet = load_config(
-        args.config, args.spreadsheet_id, args.tracker_sheet, args.run_history_sheet
+        args.config,
+        args.spreadsheet_id,
+        args.tracker_sheet,
+        args.run_history_sheet,
     )
+
     service = get_service()
     meta = get_metadata(service, spreadsheet_id)
-    names = [s["properties"].get("title") for s in meta.get("sheets", [])]
+    names = [
+        s["properties"].get("title")
+        for s in meta.get("sheets", [])
+    ]
+
     if names != [tracker, run_sheet]:
         fail(
             "unexpected worksheet list: "
@@ -841,14 +1082,30 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     # Write the exact headers.
     write_values(
-        service, spreadsheet_id, tracker, "A1:V1", [TRACKER_HEADERS]
+        service,
+        spreadsheet_id,
+        tracker,
+        "A1:V1",
+        [TRACKER_HEADERS],
     )
-    write_values(service, spreadsheet_id, run_sheet, "A1:T1", [RUN_HEADERS])
+    write_values(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        "A1:T1",
+        [RUN_HEADERS],
+    )
 
     # Reapply usability settings idempotently.
     apply_formatting(service, spreadsheet_id, tracker, run_sheet)
 
-    verify_structure(service, spreadsheet_id, tracker, run_sheet, expect_empty=False)
+    verify_structure(
+        service,
+        spreadsheet_id,
+        tracker,
+        run_sheet,
+        expect_empty=False,
+    )
     print(f"initialized spreadsheet {spreadsheet_id}")
     return 0
 
@@ -862,13 +1119,24 @@ def cmd_create(args: argparse.Namespace) -> int:
             "--confirm-create-new-spreadsheet if this is intentional. Normal discovery and "
             "synchronization runs never create a spreadsheet."
         )
+
     if not args.title or not str(args.title).strip():
         fail("--title is required when creating a new spreadsheet")
 
-    tracker = args.tracker_sheet if args.tracker_sheet is not None else "Tracker"
-    run_sheet = args.run_history_sheet if args.run_history_sheet is not None else "Run History"
+    tracker = (
+        args.tracker_sheet
+        if args.tracker_sheet is not None
+        else "Tracker"
+    )
+    run_sheet = (
+        args.run_history_sheet
+        if args.run_history_sheet is not None
+        else "Run History"
+    )
+
     tracker = str(tracker).strip()
     run_sheet = str(run_sheet).strip()
+
     if not tracker:
         fail("--tracker-sheet must be non-empty")
     if not run_sheet:
@@ -880,15 +1148,22 @@ def cmd_create(args: argparse.Namespace) -> int:
     created = service.spreadsheets().create(
         body={"properties": {"title": str(args.title).strip()}}
     ).execute()
+
     spreadsheet_id = created.get("spreadsheetId")
     if not spreadsheet_id:
-        fail(f"approved spreadsheet creation did not return a spreadsheet ID: {created!r}")
+        fail(
+            "approved spreadsheet creation did not return a spreadsheet ID: "
+            f"{created!r}"
+        )
 
     # Print the identity immediately so the operator can recover the new
     # spreadsheet even if a later formatting or verification step fails.
     print(f"created spreadsheet: {args.title}")
     print(f"spreadsheet_id: {spreadsheet_id}")
-    print(f"url: https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit")
+    print(
+        "url: "
+        f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
+    )
 
     service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
@@ -896,23 +1171,49 @@ def cmd_create(args: argparse.Namespace) -> int:
             "requests": [
                 {
                     "updateSheetProperties": {
-                        "properties": {"sheetId": 0, "title": tracker},
+                        "properties": {
+                            "sheetId": 0,
+                            "title": tracker,
+                        },
                         "fields": "title",
                     }
                 },
-                {"addSheet": {"properties": {"title": run_sheet}}},
+                {
+                    "addSheet": {
+                        "properties": {"title": run_sheet}
+                    }
+                },
             ]
         },
     ).execute()
 
-    write_values(service, spreadsheet_id, tracker, "A1:V1", [TRACKER_HEADERS])
-    write_values(service, spreadsheet_id, run_sheet, "A1:T1", [RUN_HEADERS])
+    write_values(
+        service,
+        spreadsheet_id,
+        tracker,
+        "A1:V1",
+        [TRACKER_HEADERS],
+    )
+    write_values(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        "A1:T1",
+        [RUN_HEADERS],
+    )
+
     apply_formatting(service, spreadsheet_id, tracker, run_sheet)
-    verify_structure(service, spreadsheet_id, tracker, run_sheet, expect_empty=True)
+    verify_structure(
+        service,
+        spreadsheet_id,
+        tracker,
+        run_sheet,
+        expect_empty=True,
+    )
 
     print(
-        "Next: deliberately set spreadsheet_id in config/local/sheets.json (or your approved "
-        "test configuration). Normal runs never create a spreadsheet."
+        "Next: deliberately set spreadsheet_id in config/local/sheets.json "
+        "(or your approved test configuration). Normal runs never create a spreadsheet."
     )
     return 0
 
@@ -924,23 +1225,37 @@ def validation_rule(values: list[str]) -> dict[str, Any]:
             "strict": True,
             "condition": {
                 "type": "ONE_OF_LIST",
-                "values": [{"userEnteredValue": v} for v in values],
+                "values": [
+                    {"userEnteredValue": value}
+                    for value in values
+                ],
             },
         }
     }
 
 
 def apply_formatting(
-    service, spreadsheet_id: str, tracker: str, run_sheet: str
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    run_sheet: str,
 ) -> None:
     meta = get_metadata(service, spreadsheet_id)
     sheet_ids = {
-        s["properties"]["title"]: s["properties"]["sheetId"] for s in meta["sheets"]
+        sheet["properties"]["title"]: sheet["properties"]["sheetId"]
+        for sheet in meta["sheets"]
     }
+
     tracker_id = sheet_ids[tracker]
     run_id = sheet_ids[run_sheet]
 
-    def sheet_range(sid: int, c1: int, r1: int, c2: int, r2: int) -> dict[str, Any]:
+    def sheet_range(
+        sid: int,
+        c1: int,
+        r1: int,
+        c2: int,
+        r2: int,
+    ) -> dict[str, Any]:
         return {
             "sheetId": sid,
             "startRowIndex": r1,
@@ -950,170 +1265,237 @@ def apply_formatting(
         }
 
     tracker_widths = [
-        110, 240, 180, 160, 120, 150, 180, 260, 140, 220, 320, 180, 120,
-        160, 110, 360, 420, 300, 500, 360, 160, 300,
+        110, 240, 180, 160, 120, 150, 180, 260, 140, 220, 320,
+        180, 120, 160, 110, 360, 420, 300, 500, 360, 160, 300,
     ]
     run_widths = [
-        140, 120, 140, 200, 180, 240, 180, 140, 140, 140, 140, 200, 220,
-        160, 160, 220, 180, 140, 400, 500,
+        140, 120, 140, 200, 180, 240, 180, 140, 140, 140,
+        140, 200, 220, 160, 160, 220, 180, 140, 400, 500,
     ]
 
     requests: list[dict[str, Any]] = []
 
     for sid in (tracker_id, run_id):
-        requests.append({
-            "updateSheetProperties": {
-                "properties": {"sheetId": sid, "gridProperties": {"frozenRowCount": 1}},
-                "fields": "gridProperties.frozenRowCount",
+        requests.append(
+            {
+                "updateSheetProperties": {
+                    "properties": {
+                        "sheetId": sid,
+                        "gridProperties": {"frozenRowCount": 1},
+                    },
+                    "fields": "gridProperties.frozenRowCount",
+                }
             }
-        })
+        )
 
     header_fmt = {
         "userEnteredFormat": {
             "textFormat": {
                 "bold": True,
-                "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+                "foregroundColor": {
+                    "red": 1,
+                    "green": 1,
+                    "blue": 1,
+                },
             },
-            "backgroundColor": {"red": 0.12, "green": 0.30, "blue": 0.47},
+            "backgroundColor": {
+                "red": 0.12,
+                "green": 0.30,
+                "blue": 0.47,
+            },
         }
     }
-    requests.append({
-        "repeatCell": {
-            "range": sheet_range(tracker_id, 0, 0, 22, 1),
-            "cell": header_fmt,
-            "fields": (
-                "userEnteredFormat.textFormat.bold,"
-                "userEnteredFormat.textFormat.foregroundColor,"
-                "userEnteredFormat.backgroundColor"
-            ),
-        }
-    })
-    requests.append({
-        "repeatCell": {
-            "range": sheet_range(run_id, 0, 0, 20, 1),
-            "cell": header_fmt,
-            "fields": (
-                "userEnteredFormat.textFormat.bold,"
-                "userEnteredFormat.textFormat.foregroundColor,"
-                "userEnteredFormat.backgroundColor"
-            ),
-        }
-    })
 
-    for c in [15, 16, 17, 18, 19, 21]:
-        requests.append({
+    requests.append(
+        {
             "repeatCell": {
-                "range": sheet_range(tracker_id, c, 1, c + 1, 1000),
-                "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP"}},
-                "fields": "userEnteredFormat.wrapStrategy",
+                "range": sheet_range(tracker_id, 0, 0, 22, 1),
+                "cell": header_fmt,
+                "fields": (
+                    "userEnteredFormat.textFormat.bold,"
+                    "userEnteredFormat.textFormat.foregroundColor,"
+                    "userEnteredFormat.backgroundColor"
+                ),
             }
-        })
-    for c in [18, 19]:
-        requests.append({
+        }
+    )
+
+    requests.append(
+        {
             "repeatCell": {
-                "range": sheet_range(run_id, c, 1, c + 1, 1000),
-                "cell": {"userEnteredFormat": {"wrapStrategy": "WRAP"}},
-                "fields": "userEnteredFormat.wrapStrategy",
+                "range": sheet_range(run_id, 0, 0, 20, 1),
+                "cell": header_fmt,
+                "fields": (
+                    "userEnteredFormat.textFormat.bold,"
+                    "userEnteredFormat.textFormat.foregroundColor,"
+                    "userEnteredFormat.backgroundColor"
+                ),
             }
-        })
+        }
+    )
+
+    for column in [15, 16, 17, 18, 19, 21]:
+        requests.append(
+            {
+                "repeatCell": {
+                    "range": sheet_range(
+                        tracker_id,
+                        column,
+                        1,
+                        column + 1,
+                        1000,
+                    ),
+                    "cell": {
+                        "userEnteredFormat": {
+                            "wrapStrategy": "WRAP"
+                        }
+                    },
+                    "fields": "userEnteredFormat.wrapStrategy",
+                }
+            }
+        )
+
+    for column in [18, 19]:
+        requests.append(
+            {
+                "repeatCell": {
+                    "range": sheet_range(
+                        run_id,
+                        column,
+                        1,
+                        column + 1,
+                        1000,
+                    ),
+                    "cell": {
+                        "userEnteredFormat": {
+                            "wrapStrategy": "WRAP"
+                        }
+                    },
+                    "fields": "userEnteredFormat.wrapStrategy",
+                }
+            }
+        )
 
     def validation(values: list[str]) -> dict[str, Any]:
         return validation_rule(values)
 
-    for c, values in [
+    for column, values in [
         (11, URL_VALUES),
         (13, SUITABILITY_VALUES),
         (14, CONFIDENCE_VALUES),
         (20, APPLICATION_VALUES),
     ]:
-        requests.append({
-            "repeatCell": {
-                "range": sheet_range(tracker_id, c, 1, c + 1, 1000),
-                "cell": validation(values),
-                "fields": "dataValidation",
-            }
-        })
-
-    for i, width in enumerate(tracker_widths):
-        requests.append({
-            "updateDimensionProperties": {
-                "range": {
-                    "sheetId": tracker_id,
-                    "dimension": "COLUMNS",
-                    "startIndex": i,
-                    "endIndex": i + 1,
-                },
-                "properties": {"pixelSize": width},
-                "fields": "pixelSize",
-            }
-        })
-    for i, width in enumerate(run_widths):
-        requests.append({
-            "updateDimensionProperties": {
-                "range": {
-                    "sheetId": run_id,
-                    "dimension": "COLUMNS",
-                    "startIndex": i,
-                    "endIndex": i + 1,
-                },
-                "properties": {"pixelSize": width},
-                "fields": "pixelSize",
-            }
-        })
-
-    for sid in (tracker_id, run_id):
-        requests.append({
-            "updateDimensionProperties": {
-                "range": {
-                    "sheetId": sid,
-                    "dimension": "ROWS",
-                    "startIndex": 0,
-                    "endIndex": 1,
-                },
-                "properties": {"pixelSize": 32},
-                "fields": "pixelSize",
-            }
-        })
-
-    for sid, cols in ((tracker_id, 22), (run_id, 20)):
-        requests.append({
-            "setBasicFilter": {
-                "filter": {
-                    "range": {
-                        "sheetId": sid,
-                        "startRowIndex": 0,
-                        "endRowIndex": 1000,
-                        "startColumnIndex": 0,
-                        "endColumnIndex": cols,
-                    },
-                    "filterSpecs": [],
+        requests.append(
+            {
+                "repeatCell": {
+                    "range": sheet_range(
+                        tracker_id,
+                        column,
+                        1,
+                        column + 1,
+                        1000,
+                    ),
+                    "cell": validation(values),
+                    "fields": "dataValidation",
                 }
             }
-        })
+        )
+
+    for index, width in enumerate(tracker_widths):
+        requests.append(
+            {
+                "updateDimensionProperties": {
+                    "range": {
+                        "sheetId": tracker_id,
+                        "dimension": "COLUMNS",
+                        "startIndex": index,
+                        "endIndex": index + 1,
+                    },
+                    "properties": {"pixelSize": width},
+                    "fields": "pixelSize",
+                }
+            }
+        )
+
+    for index, width in enumerate(run_widths):
+        requests.append(
+            {
+                "updateDimensionProperties": {
+                    "range": {
+                        "sheetId": run_id,
+                        "dimension": "COLUMNS",
+                        "startIndex": index,
+                        "endIndex": index + 1,
+                    },
+                    "properties": {"pixelSize": width},
+                    "fields": "pixelSize",
+                }
+            }
+        )
+
+    for sid in (tracker_id, run_id):
+        requests.append(
+            {
+                "updateDimensionProperties": {
+                    "range": {
+                        "sheetId": sid,
+                        "dimension": "ROWS",
+                        "startIndex": 0,
+                        "endIndex": 1,
+                    },
+                    "properties": {"pixelSize": 32},
+                    "fields": "pixelSize",
+                }
+            }
+        )
+
+    for sid, columns in ((tracker_id, 22), (run_id, 20)):
+        requests.append(
+            {
+                "setBasicFilter": {
+                    "filter": {
+                        "range": {
+                            "sheetId": sid,
+                            "startRowIndex": 0,
+                            "endRowIndex": 1000,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": columns,
+                        },
+                        "filterSpecs": [],
+                    }
+                }
+            }
+        )
 
     service.spreadsheets().batchUpdate(
-        spreadsheetId=spreadsheet_id, body={"requests": requests}
+        spreadsheetId=spreadsheet_id,
+        body={"requests": requests},
     ).execute()
 
 
 def apply_tracker_row_validation(
-    service, spreadsheet_id: str, tracker: str, row_numbers: list[int]
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    row_numbers: list[int],
 ) -> None:
     """Reapply Tracker dropdown validation to specific data rows."""
     meta = get_metadata(service, spreadsheet_id)
     sheet = next(
         (
-            s
-            for s in meta.get("sheets", [])
-            if s["properties"].get("title") == tracker
+            item
+            for item in meta.get("sheets", [])
+            if item["properties"].get("title") == tracker
         ),
         None,
     )
+
     if sheet is None:
         fail(f"worksheet {tracker!r} not found")
-    assert sheet is not None
+
     sheet_id = sheet["properties"]["sheetId"]
     requests = []
+
     for row_number in row_numbers:
         for column, values in [
             (11, URL_VALUES),
@@ -1136,9 +1518,11 @@ def apply_tracker_row_validation(
                     }
                 }
             )
+
     if requests:
         service.spreadsheets().batchUpdate(
-            spreadsheetId=spreadsheet_id, body={"requests": requests}
+            spreadsheetId=spreadsheet_id,
+            body={"requests": requests},
         ).execute()
 
 
@@ -1151,20 +1535,38 @@ def verify_structure(
 ) -> None:
     meta = get_metadata(service, spreadsheet_id)
     sheets = meta.get("sheets", [])
-    names = [s["properties"].get("title") for s in sheets]
+    names = [
+        sheet["properties"].get("title")
+        for sheet in sheets
+    ]
+
     if names != [tracker, run_sheet]:
-        fail(f"unexpected worksheets: found {names!r}, expected {[tracker, run_sheet]!r}")
+        fail(
+            f"unexpected worksheets: found {names!r}, "
+            f"expected {[tracker, run_sheet]!r}"
+        )
 
     for sheet in sheets:
         props = sheet["properties"]
-        if int(props.get("gridProperties", {}).get("frozenRowCount", 0)) != 1:
+        frozen_rows = int(
+            props.get("gridProperties", {}).get("frozenRowCount", 0)
+        )
+        if frozen_rows != 1:
             fail(f"{props.get('title')!r} header row is not frozen")
 
     tracker_rows = read_sheet_rows(
-        service, spreadsheet_id, tracker, TRACKER_HEADERS, TRACKER_DATA_RANGE
+        service,
+        spreadsheet_id,
+        tracker,
+        TRACKER_HEADERS,
+        TRACKER_DATA_RANGE,
     )
     run_rows = read_sheet_rows(
-        service, spreadsheet_id, run_sheet, RUN_HEADERS, RUN_DATA_RANGE
+        service,
+        spreadsheet_id,
+        run_sheet,
+        RUN_HEADERS,
+        RUN_DATA_RANGE,
     )
 
     print(f"spreadsheet: {spreadsheet_id}")
@@ -1179,9 +1581,14 @@ def verify_structure(
 
 def cmd_verify(args: argparse.Namespace) -> int:
     enforce_normal_overrides(args)
+
     spreadsheet_id, tracker, run_sheet = load_config(
-        args.config, args.spreadsheet_id, args.tracker_sheet, args.run_history_sheet
+        args.config,
+        args.spreadsheet_id,
+        args.tracker_sheet,
+        args.run_history_sheet,
     )
+
     service = get_service()
     verify_structure(
         service,
@@ -1190,15 +1597,21 @@ def cmd_verify(args: argparse.Namespace) -> int:
         run_sheet,
         expect_empty=args.expect_empty,
     )
+
     print("verify: OK")
     return 0
 
 
 def cmd_upsert(args: argparse.Namespace) -> int:
     enforce_normal_overrides(args)
+
     spreadsheet_id, tracker, run_sheet = load_config(
-        args.config, args.spreadsheet_id, args.tracker_sheet, args.run_history_sheet
+        args.config,
+        args.spreadsheet_id,
+        args.tracker_sheet,
+        args.run_history_sheet,
     )
+
     data = load_json(args.opportunities)
     if isinstance(data, dict):
         data = [data]
@@ -1207,10 +1620,17 @@ def cmd_upsert(args: argparse.Namespace) -> int:
 
     service = get_service()
     require_header_rows(service, spreadsheet_id, tracker, run_sheet)
+
     summary = upsert_opportunities(
-        service, spreadsheet_id, tracker, data, dry_run=args.dry_run
+        service,
+        spreadsheet_id,
+        tracker,
+        data,
+        dry_run=args.dry_run,
     )
+
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+
     clean = not (
         summary["ambiguous"]
         or summary["errors"]
@@ -1234,72 +1654,120 @@ def finalize_run_record(
     """
     record = dict(run_record)
     record["run_date"] = run_started
-    duplicates_in_run = int(summary.get("duplicates_in_run", 0) or 0)
+
+    duplicates_in_run = int(
+        summary.get("duplicates_in_run", 0) or 0
+    )
+
     if record.get("jobs_discovered") is None:
-        record["jobs_discovered"] = max(0, opportunities_count - duplicates_in_run)
+        record["jobs_discovered"] = max(
+            0,
+            opportunities_count - duplicates_in_run,
+        )
+
     record["new_opportunities"] = summary["appended"]
     record["previously_known_opportunities"] = summary["updated"]
 
     validation_errors = summary.get("validation_errors", [])
     partial = bool(
-        summary["ambiguous"] or summary["errors"] or validation_errors
+        summary["ambiguous"]
+        or summary["errors"]
+        or validation_errors
     )
+
     record["run_status"] = "Partial" if partial else "Completed"
     record["google_sheets_status"] = "PARTIAL" if partial else "OK"
 
     notes: list[str] = []
+
     if summary["ambiguous"]:
-        notes.append(f"{len(summary['ambiguous'])} ambiguous match(es) skipped")
+        notes.append(
+            f"{len(summary['ambiguous'])} ambiguous match(es) skipped"
+        )
     if summary["errors"]:
         notes.append(f"{len(summary['errors'])} error(s)")
     if validation_errors:
-        notes.append(f"{len(validation_errors)} post-append validation error(s)")
+        notes.append(
+            f"{len(validation_errors)} post-append validation error(s)"
+        )
+
     url_changes = summary.get("url_changes", [])
     if url_changes:
-        notes.append(f"{len(url_changes)} URL discrepancy(ies) require manual review")
+        notes.append(
+            f"{len(url_changes)} URL discrepancy(ies) require manual review"
+        )
     if duplicates_in_run:
-        notes.append(f"{duplicates_in_run} duplicate record(s) within the same run skipped")
+        notes.append(
+            f"{duplicates_in_run} duplicate record(s) within the same run skipped"
+        )
 
     detail_lines: list[str] = []
+
     for item in summary["errors"]:
         label = item.get("job_id") or item.get("job_url") or "opportunity"
-        detail_lines.append(f"{label}: {item.get('error', 'unknown error')}")
+        detail_lines.append(
+            f"{label}: {item.get('error', 'unknown error')}"
+        )
+
     for item in summary["ambiguous"]:
         label = item.get("job_id") or item.get("job_url") or "opportunity"
         detail_lines.append(
-            f"{label}: ambiguous match at rows {item.get('candidate_rows')}"
+            f"{label}: ambiguous match at rows "
+            f"{item.get('candidate_rows')}"
         )
+
     for item in validation_errors:
         label = item.get("job_id") or item.get("job_url") or "opportunity"
         detail_lines.append(
             f"{label} (row {item.get('row_number', '?')}): "
-            f"post-append validation failed: {item.get('error', 'unknown error')}"
+            f"post-append validation failed: "
+            f"{item.get('error', 'unknown error')}"
         )
+
     for item in url_changes:
         detail_lines.append(
             f"{item.get('job_id') or 'opportunity'}: URL changed from "
-            f"{item.get('existing_url')!r} (status {item.get('existing_status')!r}) "
-            f"to {item.get('new_url')!r} (status {item.get('new_status')!r}); "
-            f"existing URL/status retained for manual review"
+            f"{item.get('existing_url')!r} "
+            f"(status {item.get('existing_status')!r}) "
+            f"to {item.get('new_url')!r} "
+            f"(status {item.get('new_status')!r}); "
+            "existing URL/status retained for manual review"
         )
 
     existing_errors = record.get("errors_and_limitations") or ""
     if not isinstance(existing_errors, str):
-        existing_errors = json.dumps(existing_errors, ensure_ascii=False)
+        existing_errors = json.dumps(
+            existing_errors,
+            ensure_ascii=False,
+        )
+
     record["errors_and_limitations"] = "\n".join(
-        filter(None, [existing_errors, "; ".join(notes), *detail_lines])
+        filter(
+            None,
+            [
+                existing_errors,
+                "; ".join(notes),
+                *detail_lines,
+            ],
+        )
     )
 
     if not record.get("run_summary"):
         record["run_summary"] = (
-            f"Tracker upsert: {summary['appended']} appended, {summary['updated']} updated, "
-            f"{len(summary['ambiguous'])} ambiguous, {len(summary['errors'])} errors, "
-            f"{len(validation_errors)} validation error(s), {duplicates_in_run} duplicate(s)."
+            f"Tracker upsert: {summary['appended']} appended, "
+            f"{summary['updated']} updated, "
+            f"{len(summary['ambiguous'])} ambiguous, "
+            f"{len(summary['errors'])} errors, "
+            f"{len(validation_errors)} validation error(s), "
+            f"{duplicates_in_run} duplicate(s)."
         )
+
         if url_changes:
             record["run_summary"] += (
-                f" {len(url_changes)} URL discrepancy(ies) require manual review."
+                f" {len(url_changes)} URL discrepancy(ies) "
+                "require manual review."
             )
+
     return record
 
 
@@ -1310,6 +1778,7 @@ def failed_sync_record(
 ) -> dict[str, Any]:
     """Build the Run History record for an unexpected sync failure."""
     record = dict(run_record) if isinstance(run_record, dict) else {}
+
     record.update(
         {
             "run_date": run_started,
@@ -1324,29 +1793,51 @@ def failed_sync_record(
             "run_summary": "Run failed before completion.",
         }
     )
+
     return record
 
 
 def cmd_run_history(args: argparse.Namespace) -> int:
     enforce_normal_overrides(args)
     run_started = run_timestamp()
+
     spreadsheet_id, tracker, run_sheet = load_config(
-        args.config, args.spreadsheet_id, args.tracker_sheet, args.run_history_sheet
+        args.config,
+        args.spreadsheet_id,
+        args.tracker_sheet,
+        args.run_history_sheet,
     )
+
     record = load_json(args.run_record)
     if not isinstance(record, dict):
         fail("run record JSON must be an object")
+
     record["run_date"] = run_started
+
     service = get_service()
     require_header_rows(service, spreadsheet_id, tracker, run_sheet)
-    updates = append_run_history(service, spreadsheet_id, run_sheet, record)
-    print(json.dumps({"appended": True, "updates": updates}, ensure_ascii=False, indent=2))
+
+    updates = append_run_history(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        record,
+    )
+
+    print(
+        json.dumps(
+            {"appended": True, "updates": updates},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
     enforce_normal_overrides(args)
     run_started = run_timestamp()
+
     spreadsheet_id: str | None = None
     tracker: str | None = None
     run_sheet: str | None = None
@@ -1365,48 +1856,89 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     try:
         spreadsheet_id, tracker, run_sheet = load_config(
-            args.config, args.spreadsheet_id, args.tracker_sheet, args.run_history_sheet
+            args.config,
+            args.spreadsheet_id,
+            args.tracker_sheet,
+            args.run_history_sheet,
         )
+
         opportunities_data = load_json(args.opportunities)
         if isinstance(opportunities_data, dict):
             opportunities_data = [opportunities_data]
         if not isinstance(opportunities_data, list):
-            fail("opportunities JSON must be an object or an array of objects")
+            fail(
+                "opportunities JSON must be an object or an array of objects"
+            )
 
         run_record = load_json(args.run_record)
         if not isinstance(run_record, dict):
             fail("run record JSON must be an object")
+
         if not str(run_record.get("run_id") or "").strip():
             run_record["run_id"] = (
                 f"RUN-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
             )
 
         service = get_service()
-        require_header_rows(service, spreadsheet_id, tracker, run_sheet)
-        summary = upsert_opportunities(
-            service, spreadsheet_id, tracker, opportunities_data, dry_run=args.dry_run
+        require_header_rows(
+            service,
+            spreadsheet_id,
+            tracker,
+            run_sheet,
         )
+
+        summary = upsert_opportunities(
+            service,
+            spreadsheet_id,
+            tracker,
+            opportunities_data,
+            dry_run=args.dry_run,
+        )
+
         tracker_summary = summary
         tracker_work_completed = True
+
         run_record = finalize_run_record(
-            run_record, summary, len(opportunities_data), run_started
+            run_record,
+            summary,
+            len(opportunities_data),
+            run_started,
         )
 
         if args.dry_run:
-            print(json.dumps({
-                "dry_run": True,
-                "tracker": summary,
-                "run_record": run_record,
-            }, ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "dry_run": True,
+                        "tracker": summary,
+                        "run_record": run_record,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
             return 0 if run_is_clean(summary) else 2
 
-        updates = append_run_history(service, spreadsheet_id, run_sheet, run_record)
+        updates = append_run_history(
+            service,
+            spreadsheet_id,
+            run_sheet,
+            run_record,
+        )
         history_appended = True
-        print(json.dumps({
-            "tracker": summary,
-            "run_history_updates": updates,
-        }, ensure_ascii=False, indent=2))
+
+        print(
+            json.dumps(
+                {
+                    "tracker": summary,
+                    "run_history_updates": updates,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0 if run_is_clean(summary) else 2
+
     except Exception as exc:
         if args.dry_run:
             print(f"ERROR: {exc}", file=sys.stderr)
@@ -1419,31 +1951,59 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if tracker_work_completed and not history_appended:
             assert spreadsheet_id and tracker and run_sheet
             assert tracker_summary is not None
+
             try:
                 service = get_service()
-                require_header_rows(service, spreadsheet_id, tracker, run_sheet)
+                require_header_rows(
+                    service,
+                    spreadsheet_id,
+                    tracker,
+                    run_sheet,
+                )
+
                 run_id = run_record.get("run_id")
-                if run_history_has_run_id(service, spreadsheet_id, run_sheet, run_id):
-                    print(json.dumps({
-                        "tracker": tracker_summary,
-                        "run_history_status": "already_present",
-                        "run_history_error": str(exc),
-                    }, ensure_ascii=False, indent=2))
+                if run_history_has_run_id(
+                    service,
+                    spreadsheet_id,
+                    run_sheet,
+                    run_id,
+                ):
                     print(
-                        "WARNING: Tracker updates were applied, and a Run History record "
-                        "with this run ID already exists; not appending a duplicate.",
+                        json.dumps(
+                            {
+                                "tracker": tracker_summary,
+                                "run_history_status": "already_present",
+                                "run_history_error": str(exc),
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                    print(
+                        "WARNING: Tracker updates were applied, and a Run History "
+                        "record with this run ID already exists; not appending a duplicate.",
                         file=sys.stderr,
                     )
                     return 1
 
                 partial_record = finalize_run_record(
-                    run_record, tracker_summary, len(opportunities_data), run_started
+                    run_record,
+                    tracker_summary,
+                    len(opportunities_data),
+                    run_started,
                 )
                 partial_record["run_status"] = "Partial"
                 partial_record["google_sheets_status"] = "PARTIAL"
-                existing_errors = partial_record.get("errors_and_limitations") or ""
+
+                existing_errors = (
+                    partial_record.get("errors_and_limitations") or ""
+                )
                 if not isinstance(existing_errors, str):
-                    existing_errors = json.dumps(existing_errors, ensure_ascii=False)
+                    existing_errors = json.dumps(
+                        existing_errors,
+                        ensure_ascii=False,
+                    )
+
                 partial_record["errors_and_limitations"] = "\n".join(
                     filter(
                         None,
@@ -1453,35 +2013,57 @@ def cmd_sync(args: argparse.Namespace) -> int:
                         ],
                     )
                 )
-                base_summary = partial_record.get("run_summary") or "Tracker upsert completed."
+
+                base_summary = (
+                    partial_record.get("run_summary")
+                    or "Tracker upsert completed."
+                )
                 partial_record["run_summary"] = (
                     f"{base_summary} Run History could not be appended: {exc}"
                 )
+
                 append_run_history(
-                    service, spreadsheet_id, run_sheet, partial_record
+                    service,
+                    spreadsheet_id,
+                    run_sheet,
+                    partial_record,
                 )
-                print(json.dumps({
-                    "tracker": tracker_summary,
-                    "run_history_status": "partial_record_appended",
-                    "run_history_error": str(exc),
-                    "run_history_record": partial_record,
-                }, ensure_ascii=False, indent=2))
+
                 print(
-                    "WARNING: Tracker updates were applied, but the Run History append "
-                    "failed; a Partial Run History record was appended.",
+                    json.dumps(
+                        {
+                            "tracker": tracker_summary,
+                            "run_history_status": "partial_record_appended",
+                            "run_history_error": str(exc),
+                            "run_history_record": partial_record,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                print(
+                    "WARNING: Tracker updates were applied, but the Run History "
+                    "append failed; a Partial Run History record was appended.",
                     file=sys.stderr,
                 )
                 return 1
+
             except Exception as record_exc:
-                print(json.dumps({
-                    "tracker": tracker_summary,
-                    "run_history_status": "not_recorded",
-                    "run_history_error": str(exc),
-                    "partial_record_error": str(record_exc),
-                }, ensure_ascii=False, indent=2))
                 print(
-                    "WARNING: Tracker updates were applied, but no Run History record "
-                    f"could be written. Run History error: {exc}",
+                    json.dumps(
+                        {
+                            "tracker": tracker_summary,
+                            "run_history_status": "not_recorded",
+                            "run_history_error": str(exc),
+                            "partial_record_error": str(record_exc),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                print(
+                    "WARNING: Tracker updates were applied, but no Run History "
+                    f"record could be written. Run History error: {exc}",
                     file=sys.stderr,
                 )
                 return 1
@@ -1489,40 +2071,63 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if spreadsheet_id and tracker and run_sheet and not history_appended:
             try:
                 service = get_service()
-                require_header_rows(service, spreadsheet_id, tracker, run_sheet)
+                require_header_rows(
+                    service,
+                    spreadsheet_id,
+                    tracker,
+                    run_sheet,
+                )
+
                 append_run_history(
                     service,
                     spreadsheet_id,
                     run_sheet,
-                    failed_sync_record(run_record, run_started, exc),
+                    failed_sync_record(
+                        run_record,
+                        run_started,
+                        exc,
+                    ),
                 )
+
                 print(
                     f"Recorded failed Run History entry with start time {run_started}.",
                     file=sys.stderr,
                 )
+
             except Exception as record_exc:
                 print(f"ERROR: {exc}", file=sys.stderr)
                 print(
-                    f"WARNING: could not append failed Run History record: {record_exc}",
+                    "WARNING: could not append failed Run History record: "
+                    f"{record_exc}",
                     file=sys.stderr,
                 )
+
         else:
             print(f"ERROR: {exc}", file=sys.stderr)
+
             if not spreadsheet_id or not run_sheet:
                 print(
-                    "ERROR: no Run History record could be written because the spreadsheet was "
-                    "not configured or was rejected. Normal runs never create a replacement spreadsheet.",
+                    "ERROR: no Run History record could be written because the "
+                    "spreadsheet was not configured or was rejected. Normal runs "
+                    "never create a replacement spreadsheet.",
                     file=sys.stderr,
                 )
+
         return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+    )
 
     def add_common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--config", default=str(DEFAULT_SHEETS_CONFIG))
+        sp.add_argument(
+            "--config",
+            default=str(DEFAULT_SHEETS_CONFIG),
+        )
         sp.add_argument("--spreadsheet-id")
         sp.add_argument("--tracker-sheet")
         sp.add_argument("--run-history-sheet")
@@ -1546,9 +2151,19 @@ def build_parser() -> argparse.ArgumentParser:
             "operation (requires --confirm-create-new-spreadsheet)"
         ),
     )
-    create.add_argument("--title", required=True, help="name for the new spreadsheet")
-    create.add_argument("--tracker-sheet", default="Tracker")
-    create.add_argument("--run-history-sheet", default="Run History")
+    create.add_argument(
+        "--title",
+        required=True,
+        help="name for the new spreadsheet",
+    )
+    create.add_argument(
+        "--tracker-sheet",
+        default="Tracker",
+    )
+    create.add_argument(
+        "--run-history-sheet",
+        default="Run History",
+    )
     create.add_argument(
         "--confirm-create-new-spreadsheet",
         action="store_true",
@@ -1556,35 +2171,59 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create.set_defaults(func=cmd_create)
 
-    init = sub.add_parser("init", help="write headers and apply usability settings to an existing spreadsheet")
+    init = sub.add_parser(
+        "init",
+        help="write headers and apply usability settings to an existing spreadsheet",
+    )
     add_common(init)
     init.set_defaults(func=cmd_init)
 
-    verify = sub.add_parser("verify", help="read-only structure verification")
+    verify = sub.add_parser(
+        "verify",
+        help="read-only structure verification",
+    )
     add_common(verify)
     add_override_guard(verify)
-    verify.add_argument("--expect-empty", action="store_true")
+    verify.add_argument(
+        "--expect-empty",
+        action="store_true",
+    )
     verify.set_defaults(func=cmd_verify)
 
-    upsert = sub.add_parser("upsert", help="append/update Tracker opportunities")
+    upsert = sub.add_parser(
+        "upsert",
+        help="append/update Tracker opportunities",
+    )
     add_common(upsert)
     add_override_guard(upsert)
     upsert.add_argument("opportunities")
-    upsert.add_argument("--dry-run", action="store_true")
+    upsert.add_argument(
+        "--dry-run",
+        action="store_true",
+    )
     upsert.set_defaults(func=cmd_upsert)
 
-    run_history = sub.add_parser("run-history", help="append one Run History record")
+    run_history = sub.add_parser(
+        "run-history",
+        help="append one Run History record",
+    )
     add_common(run_history)
     add_override_guard(run_history)
     run_history.add_argument("run_record")
     run_history.set_defaults(func=cmd_run_history)
 
-    sync = sub.add_parser("sync", help="upsert opportunities and append a Run History record")
+    sync = sub.add_parser(
+        "sync",
+        help="upsert opportunities and append a Run History record",
+    )
     add_common(sync)
     add_override_guard(sync)
     sync.add_argument("opportunities")
     sync.add_argument("run_record")
-    sync.add_argument("--dry-run", action="store_true")
+    sync.add_argument(
+        "--dry-run",
+        action="store_true",
+    )
     sync.set_defaults(func=cmd_sync)
 
     return parser
@@ -1593,9 +2232,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+
     try:
         return int(args.func(args))
-    except JobQuestSheetsError as exc:
+    except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

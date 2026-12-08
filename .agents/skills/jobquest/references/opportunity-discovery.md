@@ -296,3 +296,223 @@ JobQuest must:
 - Never fabricate employer demand or candidate suitability.
 
 The objective is not to collect the largest number of jobs. It is to discover meaningful opportunities that deserve further evaluation.
+
+
+## 11. Adaptive search planning and expansion
+
+JobQuest must use adaptive search planning to discover relevant opportunities across all enabled discovery dimensions, role families, configured search terms, locations and available sources.
+
+Search planning must optimise discovery coverage and relevant-opportunity yield rather than operate with arbitrary fixed query counts, result limits or shortlist targets.
+
+The adaptive search planner is responsible for deciding what searches should be performed next. Source adapters are responsible for executing those searches according to their individual capabilities and constraints. The discovery workflow coordinates execution, measures results and supplies observations to the planner.
+
+### 11.1 Initial search coverage
+
+Construct the initial search plan using the enabled role families, their primary search terms, configured locations and enabled opportunity sources.
+
+The initial plan must:
+
+- Cover every enabled role family.
+- Include every configured primary search term for each enabled role family.
+- Include every configured location.
+- Consider every enabled source that supports the relevant search.
+- Respect the query and location batching capabilities of each source.
+- Avoid silently dropping search terms or locations because a source uses a different request format.
+
+Do not use one generic search query as a substitute for searching the candidate's distinct role families and relevant professional directions.
+
+Initial coverage is a planner guarantee. It must not depend on an optional setting that silently disables configured role families, primary search terms, locations or enabled sources.
+
+A source that cannot support a particular search combination must report that limitation. The planner or workflow must preserve the unfulfilled coverage requirement and report it rather than silently treating it as completed.
+
+### 11.2 Source-specific search planning
+
+Search tasks must reflect the capabilities and request constraints of their target source.
+
+Consider:
+
+- Whether the source accepts one or multiple search terms per request.
+- Whether the source accepts one or multiple locations per request.
+- Whether it supports pagination or continuation.
+- Whether it imposes request, result, time or other usage limits.
+- Whether particular search parameters or access methods are unavailable.
+
+The planner must use source capability information to group compatible searches into efficient tasks.
+
+Do not assume that all sources support identical query formats, batching, pagination or result retrieval behaviour.
+
+Source-specific implementation details belong in the relevant source adapter, not in candidate preferences or the general discovery policy.
+
+### 11.3 Adaptive expansion triggers
+
+The planner may propose additional searches when the discovery workflow reports either:
+
+- A coverage gap: a relevant role family, search direction, location or other configured discovery area has not been adequately explored.
+- Low relevant-job yield: the results from an explored search area have produced relatively few relevant opportunities.
+
+These are independent expansion triggers.
+
+The discovery workflow is responsible for assessing coverage and relevant-job yield and supplying explicit observations to the planner. The planner must not invent its own numerical yield threshold.
+
+Expansion decisions should consider the available evidence, including:
+
+- Raw results retrieved.
+- Unique opportunities identified.
+- New opportunities not previously recorded.
+- Previously discovered opportunities.
+- Opportunities eligible for evaluation.
+- Relevant opportunities identified through evaluation.
+- Duplicate rate.
+- Relevant-opportunity yield.
+- Search areas that remain unexplored.
+- Additional searches likely to improve discovery coverage.
+
+Low yield in one role family or source must not automatically be interpreted as poor yield across every other role family or source.
+
+### 11.4 Additional search terms
+
+When expansion is justified, the planner may use:
+
+1. Alternative search terms configured for the relevant role family.
+2. Additional search terms suggested by the discovery workflow's observations.
+
+Respect the following configuration controls:
+
+- `adaptive_expansion.enabled`: master switch for expansion.
+- `expand_on_coverage_gap`: permits expansion in response to coverage gaps.
+- `expand_on_low_relevant_job_yield`: permits expansion in response to low relevant-job yield.
+- `use_alternative_terms`: permits configured alternative terms.
+- `accept_observation_suggested_terms`: permits terms supplied through discovery observations.
+
+Do not generate additional search-term tasks when the master expansion switch is disabled.
+
+Do not use a disabled expansion trigger or term source.
+
+Avoid repeating terms already searched for the same source, role family and relevant search context.
+
+Remove duplicate proposed terms before generating tasks.
+
+Expansion should remain relevant to the role family and the observation that triggered it. Do not automatically distribute every suggested term across all sources or role families.
+
+### 11.5 Pagination and continuation
+
+Where a source supports pagination, continue retrieving additional results when the source indicates that more results are available.
+
+Continuation tasks must:
+
+- Refer to the correct source and role family.
+- Preserve the relevant search terms and locations.
+- Use the continuation information supplied by the source adapter.
+- Avoid restarting the original search unnecessarily.
+- Avoid repeating pages or previously retrieved results.
+
+Respect `continue_pagination_when_available` and the master `adaptive_expansion.enabled` setting.
+
+Do not create continuation tasks for sources that do not support pagination.
+
+The source adapter must interpret and manage its provider-specific pagination mechanism. The planner must not assume that every source uses the same page number, cursor or continuation token format.
+
+A source that reports no further results is considered exhausted for that particular search context, not necessarily for the entire role family or discovery process.
+
+### 11.6 Discovery observations and task state
+
+The discovery workflow must provide structured observations to the planner after relevant search executions.
+
+An observation should identify:
+
+- `source_id`: the source that produced the observation.
+- `role_family_id`: the associated role family.
+- `searched_terms`: the terms already searched.
+- `searched_locations`: the locations already searched.
+- `coverage_gap`: whether a coverage gap has been identified.
+- `low_relevant_job_yield`: whether low relevant-job yield has been identified.
+- `suggested_terms`: optional additional search terms.
+- `has_more`: whether further results are available.
+- `next_page_token`: source-specific continuation information, when available.
+- `metrics`: relevant search and discovery measurements.
+
+The planner must validate observation structure and respect the configured expansion policy.
+
+Preserve existing task execution states when producing subsequent plans.
+
+Previously completed, running, failed or blocked tasks must not be silently discarded or reset when an expansion plan is generated.
+
+Avoid creating duplicate tasks within an expansion cycle. Repeated observations must not cause unnecessary repetition of searches already completed or currently running.
+
+Task status and discovery coverage are separate concepts. A task being completed does not, by itself, establish that a role family or discovery area has been adequately explored.
+
+### 11.7 Adaptive stopping conditions
+
+Discovery should continue while meaningful search coverage remains unexplored and additional searches are reasonably likely to identify relevant opportunities.
+
+Consider stopping or pausing expansion when:
+
+- Configured discovery coverage is adequately explored.
+- Relevant sources and search areas have been exhausted.
+- Additional searches are producing diminishing relevant-opportunity yield.
+- A provider quota, access restriction, runtime limit or other resource safeguard has been reached.
+- Further expansion would require an access method or expenditure that has not been authorised.
+
+Stopping decisions must be based on discovery observations and execution conditions, not an arbitrary universal query count, raw-result target or shortlist size.
+
+Distinguish between:
+
+- Adequately explored coverage.
+- Source exhaustion.
+- Low marginal yield.
+- Resource-limited discovery.
+- Incomplete or interrupted execution.
+
+The planner proposes searches. The discovery workflow and orchestration layer are responsible for coordinating execution and applying stopping and resource policies.
+
+### 11.8 Resource safeguards and incomplete discovery
+
+Discovery must respect the configured resource policy and all applicable provider restrictions.
+
+In particular:
+
+- Never exceed provider quotas or access restrictions intentionally.
+- Do not initiate unapproved paid usage.
+- Do not enable paid proxies or other chargeable services without explicit authorisation.
+- Do not silently switch to a paid source or access method when a free source is exhausted.
+- Preserve pending tasks when execution is interrupted or a resource limit is reached.
+- Record the reason a task could not be executed or completed.
+- Report remaining unsearched role families, terms, locations or sources.
+- Allow incomplete discovery to be resumed without unnecessarily repeating completed work.
+
+If a source is unavailable, exhausted or blocked, consider other enabled and permitted sources where appropriate.
+
+A resource limit must not be represented as successful discovery completion.
+
+When discovery is incomplete, clearly explain what was explored, what remains unexplored and why execution stopped.
+
+### 11.9 Discovery quality and adaptive optimisation
+
+Evaluate search performance independently across relevant sources and role families.
+
+Useful measurements include:
+
+- Number of raw results retrieved.
+- Number of unique opportunities.
+- Number of new opportunities.
+- Number of previously discovered opportunities.
+- Number of opportunities eligible for evaluation.
+- Number of strong matches identified.
+- Duplicate rate.
+- Relevant-opportunity yield.
+- Marginal yield from additional searches.
+- Remaining discovery coverage.
+- Source execution status and resource consumption.
+
+Use these measurements to improve subsequent search plans.
+
+A low result count is not automatically a discovery failure. A source or role family may genuinely have few suitable opportunities.
+
+Likewise, a high result count does not indicate good discovery quality when most results are irrelevant or duplicated.
+
+Do not reduce matching standards to fill a target number of recommendations.
+
+All eligible new or materially changed opportunities must proceed through the common evaluation process, subject to transparent resource safeguards. Discovery expansion and recommendation prioritisation must not become arbitrary filters that discard potentially suitable opportunities.
+
+The objective is to maximise meaningful discovery coverage while preserving evaluation quality, source integrity and controlled resource usage.
+

@@ -1,0 +1,118 @@
+{
+  "config": {
+    "role_families": [
+      {
+        "id": "business_development",
+        "enabled": true,
+        "search_terms": [
+          "Business Development Manager",
+          "Strategic Partnerships Manager",
+          "Corporate Sales Manager"
+        ],
+        "alternative_terms": [
+          "Key Account Manager",
+          "Enterprise Partnerships",
+          "Commercial Manager"
+        ],
+        "locations": [
+          "Delhi NCR",
+          "Remote India"
+        ]
+      },
+      {
+        "id": "operations",
+        "enabled": true,
+        "search_terms": [
+          "City Operations Manager",
+          "Regional Operations Manager",
+          "Business Operations Manager"
+        ],
+        "alternative_terms": [
+          "Expansion Manager",
+          "Launch Manager",
+          "Supply Operations Manager"
+        ],
+        "locations": [
+          "Delhi NCR",
+          "Remote India"
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "id": "jooble",
+        "enabled": true,
+        "capabilities": {
+          "query_mode": "single",
+          "location_mode": "single",
+          "pagination": true
+        },
+        "limits": {
+          "max_queries_per_request": 1,
+          "max_locations_per_request": 1
+        }
+      },
+      {
+        "id": "adzuna",
+        "enabled": true,
+        "capabilities": {
+          "query_mode": "single",
+          "location_mode": "single",
+          "pagination": true
+        },
+        "limits": {
+          "max_queries_per_request": 1,
+          "max_locations_per_request": 1
+        }
+      },
+      {
+        "id": "naukri",
+        "enabled": true,
+        "capabilities": {
+          "query_mode": "multiple",
+          "location_mode": "multiple",
+          "pagination": true
+        },
+        "limits": {}
+      },
+      {
+        "id": "indeed",
+        "enabled": true,
+        "capabilities": {
+          "query_mode": "multiple",
+          "location_mode": "multiple",
+          "pagination": true
+        },
+        "limits": {}
+      }
+    ],
+    "discovery_policy": {
+      "initial_coverage": {
+        "search_all_enabled_role_families": true,
+        "search_all_primary_terms": true,
+        "search_all_configured_locations": true,
+        "search_all_enabled_sources": true
+      },
+      "adaptive_expansion": {
+        "enabled": true,
+        "expand_on_coverage_gap": true,
+        "expand_on_low_relevant_job_yield": true,
+        "use_alternative_terms": true,
+        "accept_observation_suggested_terms": true,
+        "continue_pagination_when_available": true
+      },
+      "stopping_conditions": {
+        "stop_when_coverage_is_adequate": true,
+        "consider_marginal_yield": true,
+        "stop_when_source_is_exhausted": true,
+        "stop_when_resource_limit_is_reached": true
+      },
+      "resource_policy": {
+        "allow_unapproved_paid_usage": false,
+        "respect_provider_quotas": true,
+        "preserve_pending_tasks": true,
+        "report_incomplete_coverage": true
+      }
+    }
+  }
+}

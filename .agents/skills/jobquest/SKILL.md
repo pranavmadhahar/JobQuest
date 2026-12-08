@@ -91,13 +91,40 @@ Do not reduce the candidate to a single experience category or total number of p
 
 Execute only the discovery dimensions enabled in `preferences.yaml`.
 
-Use relevant public employment sources and preserve original listing information.
+Use the adaptive discovery planner and source adapters rather than constructing search plans manually.
 
-Discovery should be broad enough to identify potentially relevant opportunities without treating every collected listing as a recommendation.
+**Discovery planning:**
 
-Follow `references/discovery-workflow.md` for the end-to-end execution sequence.
+- Load and validate the search-planner configuration.
+- Use `scripts/adaptive_search_planner.py` to generate the initial discovery plan.
+- The planner must cover all enabled role families, primary search terms, configured locations and enabled sources, subject to each source's capabilities.
+- Treat the planner's output as a set of executable search tasks, not as discovered job opportunities.
+- Preserve task IDs and execution state so that pending work can be resumed without unnecessarily repeating completed work.
 
-Follow `references/opportunity-discovery.md` for discovery methods, dimensions and source-handling rules.
+**Task execution:**
+
+- Dispatch each planned task through its corresponding source adapter.
+- Follow the common interface and result contracts in `docs/source-adapter-contracts.md`.
+- Respect source-specific query batching, location batching, pagination, quotas, access restrictions and resource limits.
+- Do not execute an Actor or initiate paid usage without the required authorisation.
+- Do not assume a source adapter exists merely because its contract is documented. If an enabled source has no implemented and configured adapter, report it as unavailable and preserve the resulting coverage gap.
+
+**Adaptive discovery:**
+
+- Collect execution results and normalize returned records.
+- Measure discovery coverage and relevant-job yield separately.
+- Produce discovery observations for the adaptive planner.
+- Expand discovery when observations indicate a coverage gap or low relevant-job yield, subject to the configured expansion policy.
+- Continue pagination only when supported by the source and enabled by policy.
+- Preserve existing execution state and avoid duplicate tasks.
+- Stop or pause when coverage is adequate, marginal yield is low, a source is exhausted or a resource boundary is reached.
+- Preserve pending tasks and report incomplete coverage rather than treating resource exhaustion as successful completion.
+
+Do not invent numeric coverage or yield thresholds. Use configured policies and observed run data.
+
+All eligible new or materially changed opportunities must proceed to the common evaluation workflow before shortlisting or exclusion.
+
+Follow `references/discovery-workflow.md` for the end-to-end execution sequence and `references/opportunity-discovery.md` for discovery and adaptive expansion rules.
 
 ### Step 3 — Analyse job information
 
@@ -265,6 +292,9 @@ Use these documents as the authoritative detailed procedures for their respectiv
 - `references/resume-intelligence.md` — Resume analysis and improvement recommendations.
 - `references/reporting.md` — Google Sheets, Gmail and reporting rules.
 - `references/safety-and-approvals.md` — Privacy, permissions and approval requirements.
+- `docs/source-adapter-contracts.md` — Common source adapter interfaces, task/result contracts, capabilities, errors and execution safeguards.
+- `scripts/adaptive_search_planner.py` — Authoritative adaptive search planning implementation.
+- `config/examples/search-planner.json` — Example search-planner configuration and policy schema; use as a reference, not as a substitute for private local configuration.
 
 When a task involves one of these areas, consult its reference document rather than relying on assumptions or duplicating procedures.
 
@@ -275,3 +305,105 @@ JobQuest exists to help candidates understand their professional value, discover
 Be evidence-based, practical, transparent and selective.
 
 **Never sacrifice accuracy or candidate trust to produce more recommendations.
+
+## 11. Python engine and Hermes orchestration
+
+JobQuest uses Python for deterministic business logic and Hermes for workflow orchestration.
+
+Keep these responsibilities separate.
+
+### 11.1 Python responsibilities
+
+Python components are responsible for deterministic operations, including:
+
+- Adaptive search-plan generation.
+- Source-specific task preparation and validation.
+- Source adapter execution.
+- Job-record normalization.
+- Deduplication and freshness handling.
+- Execution-state persistence and resumption.
+- Discovery metrics and resource accounting.
+- Reporting and tracker synchronization.
+
+Use the existing project scripts and documented contracts. Do not recreate their business logic inside prompts or introduce duplicate implementations.
+
+### 11.2 Hermes responsibilities
+
+Hermes coordinates the overall JobQuest session.
+
+It is responsible for:
+
+- Loading candidate and discovery configuration.
+- Selecting the enabled discovery dimensions.
+- Invoking the appropriate Python operations.
+- Dispatching and coordinating planned tasks through implemented adapters.
+- Reviewing execution results and discovery observations.
+- Coordinating adaptive expansion.
+- Applying LLM-based contextual evaluation.
+- Deciding when focused employer research is warranted.
+- Coordinating reporting and presenting session results.
+
+Hermes must not silently change planner configuration, bypass resource safeguards or reinterpret an unsuccessful source execution as a successful search.
+
+### 11.3 Adaptive discovery execution
+
+Follow the adaptive discovery process defined in `references/opportunity-discovery.md`.
+
+Use `scripts/adaptive_search_planner.py` as the authoritative planning implementation.
+
+For initial planning, use its supported CLI interface:
+
+`uv run python scripts/adaptive_search_planner.py initial --input <validated-config-path>`
+
+Do not assume unsupported CLI commands or invent planner arguments. Inspect the script's supported interface before invoking other operations.
+
+The planner creates tasks; it does not execute external searches.
+
+After task execution, use the documented observation structure to coordinate expansion. The workflow is responsible for measuring coverage and relevant-job yield and supplying those observations to the planner.
+
+Keep discovery execution status distinct from actual discovery coverage.
+
+### 11.4 Evaluation and resource boundaries
+
+Do not sacrifice evaluation quality to increase discovery volume.
+
+Every eligible new or materially changed opportunity must pass through the common suitability evaluation process before curation.
+
+Respect provider quotas, configured resource limits and the zero-unapproved-spend policy.
+
+If a source is unavailable, a quota is exhausted, an Actor is not authorised, or an implementation is missing:
+
+- Stop or block the affected task.
+- Preserve pending work and execution state.
+- Record the reason.
+- Report the resulting coverage limitation.
+- Continue with other permitted sources when appropriate.
+
+Never silently purchase additional capacity, enable paid proxies or upgrade a service.
+
+### 11.5 Implementation boundaries
+
+The source adapter contract is defined in `docs/source-adapter-contracts.md`.
+
+A documented interface is not evidence that an adapter has been implemented, tested or authorised for execution.
+
+Before using a source, verify that its adapter is implemented, configured, permitted and within its resource allowance.
+
+Do not introduce a new package structure or duplicate the existing planner and workflow responsibilities without an explicit architectural decision.
+
+### 11.6 Session completion
+
+A discovery session is complete only after its execution results, evaluation outcomes, reporting operations and outstanding work have been accounted for.
+
+Present:
+
+- Sources and discovery dimensions attempted.
+- Planned, completed, failed and blocked tasks.
+- Opportunities collected, deduplicated and evaluated.
+- Relevant opportunities and suitability outcomes.
+- Coverage gaps and unavailable sources.
+- Resource or quota limitations.
+- Pending work that can be resumed.
+- Reporting and synchronization status.
+
+Do not describe incomplete discovery as comprehensive coverage.
