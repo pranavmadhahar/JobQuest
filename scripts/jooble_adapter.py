@@ -9,16 +9,24 @@ prevents accidental live API calls during development.
 
 from __future__ import annotations
 
-import json
 import os
 import time
 
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+
+try:
+    from .provider_http import (
+        request_json,
+        urllib_transport as shared_urllib_transport,
+    )
+except ImportError:
+    from provider_http import (
+        request_json,
+        urllib_transport as shared_urllib_transport,
+    )
 
 try:
     from .provider_quota import (
@@ -130,37 +138,15 @@ def urllib_transport(
     payload: dict,
     timeout: int,
 ) -> tuple[int, dict, bytes]:
-    """Perform one HTTP request.
+    """Perform one Jooble POST request using the shared HTTP transport."""
 
-    This function must only be injected into an explicitly approved run.
-    """
-
-    request = Request(
+    return shared_urllib_transport(
         url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        payload,
+        timeout,
         method="POST",
+        headers={"Content-Type": "application/json"},
     )
-
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            return (
-                response.status,
-                dict(response.headers),
-                response.read(),
-            )
-
-    except HTTPError as exc:
-        return exc.code, dict(exc.headers), exc.read()
-
-    except TimeoutError:
-        raise
-
-    except URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
-            raise TimeoutError from exc
-
-        raise ConnectionError from exc
 
 
 def empty_result(task: dict) -> dict:
@@ -379,110 +365,122 @@ def execute_task(
 
     result["metadata"]["quota_usage"] = quota_usage
 
-    # Execute one request only.
+    # Execute one request through the shared HTTP foundation.
     started = time.monotonic()
 
-    try:
-        status, headers, body = transport(
-            url,
-            payload,
-            timeout,
+    def invoke_transport(
+        request_url,
+        request_payload,
+        request_timeout,
+        **kwargs,
+    ):
+        # Preserve compatibility with existing three-argument transports.
+        return transport(
+            request_url,
+            request_payload,
+            request_timeout,
         )
 
-    except TimeoutError:
-        return build_error_result(
-            result,
-            "timeout",
-            "Jooble request timed out",
-            retryable=True,
-            request_attempted=True,
-            duration_ms=int((time.monotonic() - started) * 1000),
-        )
 
-    except (ConnectionError, OSError):
-        return build_error_result(
-            result,
-            "network_error",
-            "Unable to connect to Jooble",
-            retryable=True,
-            request_attempted=True,
-            duration_ms=int((time.monotonic() - started) * 1000),
-        )
-
-    except Exception:
-        return build_error_result(
-            result,
-            "network_error",
-            "Unexpected transport failure",
-            request_attempted=True,
-            duration_ms=int((time.monotonic() - started) * 1000),
-        )
+    response = request_json(
+        url=url,
+        payload=payload,
+        transport=invoke_transport,
+        timeout=timeout,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
 
     duration_ms = int((time.monotonic() - started) * 1000)
 
-    result["usage"]["requests"] = 1
+    status = response["status"]
+    headers = response["headers"]
+
+    result["usage"]["requests"] = int(status is not None)
     result["usage"]["duration_ms"] = duration_ms
 
-    # Handle provider HTTP errors.
-    if status == 403:
-        return build_error_result(
-            result,
-            "authentication_error",
-            "Jooble rejected the API credentials",
-            provider_status=status,
-            request_attempted=True,
-            duration_ms=duration_ms,
-        )
+    # Handle normalized HTTP and transport errors.
+    if not response["ok"]:
+        error = response["error"] or {}
+        category = error.get("category", "provider_error")
 
-    if status == 429:
-        retry_after = headers.get("Retry-After")
+        if status == 403:
+            return build_error_result(
+                result,
+                "authentication_error",
+                "Jooble rejected the API credentials",
+                provider_status=status,
+                request_attempted=True,
+                duration_ms=duration_ms,
+            )
 
-        if retry_after and str(retry_after).isdigit():
-            result["metadata"]["retry_after_seconds"] = int(retry_after)
+        if status == 429:
+            retry_after = headers.get("Retry-After")
 
-        return build_error_result(
-            result,
-            "rate_limited",
-            "Jooble daily request limit or rate limit reached",
-            provider_status=status,
-            request_attempted=True,
-            duration_ms=duration_ms,
-        )
+            if retry_after and str(retry_after).isdigit():
+                result["metadata"]["retry_after_seconds"] = int(retry_after)
 
-    if status == 400:
-        return build_error_result(
-            result,
-            "invalid_request",
-            "Jooble rejected the search request",
-            provider_status=status,
-            request_attempted=True,
-            duration_ms=duration_ms,
-        )
+            return build_error_result(
+                result,
+                "rate_limited",
+                "Jooble daily request limit or rate limit reached",
+                provider_status=status,
+                request_attempted=True,
+                duration_ms=duration_ms,
+            )
 
-    if status != 200:
+        if status == 400:
+            return build_error_result(
+                result,
+                "invalid_request",
+                "Jooble rejected the search request",
+                provider_status=status,
+                request_attempted=True,
+                duration_ms=duration_ms,
+            )
+
+        if status is None:
+            if category == "timeout":
+                return build_error_result(
+                    result,
+                    "timeout",
+                    "Jooble request timed out",
+                    retryable=True,
+                    request_attempted=True,
+                    duration_ms=duration_ms,
+                )
+
+            return build_error_result(
+                result,
+                "network_error",
+                "Unable to connect to Jooble",
+                retryable=True,
+                request_attempted=True,
+                duration_ms=duration_ms,
+            )
+
+        if category == "response_error":
+            return build_error_result(
+                result,
+                "response_error",
+                "Jooble returned invalid JSON",
+                provider_status=status,
+                request_attempted=True,
+                duration_ms=duration_ms,
+            )
+
         return build_error_result(
             result,
             "provider_error",
             f"Jooble returned HTTP status {status}",
-            retryable=status >= 500,
+            retryable=bool(error.get("retryable", False)),
             provider_status=status,
             request_attempted=True,
             duration_ms=duration_ms,
         )
 
-    # Parse and validate the provider response.
-    try:
-        data = json.loads(body)
-
-    except (TypeError, ValueError):
-        return build_error_result(
-            result,
-            "response_error",
-            "Jooble returned invalid JSON",
-            provider_status=status,
-            request_attempted=True,
-            duration_ms=duration_ms,
-        )
+    # Validate the decoded provider response.
+    data = response["data"]
 
     if not isinstance(data, dict):
         return build_error_result(
