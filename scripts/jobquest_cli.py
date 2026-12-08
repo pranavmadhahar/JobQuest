@@ -1,0 +1,226 @@
+"""JobQuest JSON CLI boundary.
+
+Reads one JSON request from stdin and writes one JSON response to stdout.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+try:
+    from . import adaptive_search_planner as planner
+except ImportError:
+    import adaptive_search_planner as planner
+
+
+CLI_VERSION = 1
+
+EXIT_SUCCESS = 0
+EXIT_INVALID_REQUEST = 2
+EXIT_UNSUPPORTED_OPERATION = 3
+EXIT_INTERNAL_ERROR = 5
+
+SUPPORTED_OPERATIONS = {
+    "planner.initial",
+    "planner.expand",
+}
+
+
+def error_response(
+    code: str,
+    message: str,
+    request_id=None,
+) -> dict:
+    return {
+        "version": CLI_VERSION,
+        "request_id": request_id,
+        "ok": False,
+        "error": {
+            "code": code,
+            "message": message,
+            "retryable": False,
+        },
+    }
+
+
+def handle_request(request: dict) -> tuple[dict, int]:
+    """Validate and dispatch one JSON CLI request."""
+
+    request_id = None
+
+    if not isinstance(request, dict):
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                "Request must be a JSON object",
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    request_id = request.get("request_id")
+
+    if request_id is not None and (
+        not isinstance(request_id, str)
+        or not request_id.strip()
+        or len(request_id) > 128
+    ):
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                "request_id must be a non-empty string of at most 128 characters",
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    if (
+        type(request.get("version")) is not int
+        or request["version"] != CLI_VERSION
+    ):
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                f"Unsupported or missing contract version; expected {CLI_VERSION}",
+                request_id,
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    operation = request.get("operation")
+
+    if not isinstance(operation, str) or not operation:
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                "operation must be a non-empty string",
+                request_id,
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    if operation not in SUPPORTED_OPERATIONS:
+        return (
+            error_response(
+                "UNSUPPORTED_OPERATION",
+                f"Unsupported operation: {operation}",
+                request_id,
+            ),
+            EXIT_UNSUPPORTED_OPERATION,
+        )
+
+    payload = request.get("payload")
+
+    if not isinstance(payload, dict):
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                "payload must be a JSON object",
+                request_id,
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    config = payload.get("config")
+
+    if not isinstance(config, dict):
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                "payload.config must be a JSON object",
+                request_id,
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    try:
+        known_tasks = planner._load_execution_state({
+            "execution_state": payload.get(
+                "execution_state",
+                {"tasks": []},
+            )
+        })
+
+        if operation == "planner.initial":
+            result = planner.build_initial_plan(
+                config,
+                known_tasks=known_tasks,
+            )
+
+        else:
+            observations = payload.get("observations", [])
+
+            if not isinstance(observations, list):
+                raise ValueError(
+                    "payload.observations must be a list"
+                )
+
+            result = planner.build_expansion_plan(
+                config,
+                observations,
+                known_tasks=known_tasks,
+            )
+
+        return (
+            {
+                "version": CLI_VERSION,
+                "request_id": request_id,
+                "ok": True,
+                "result": result,
+            },
+            EXIT_SUCCESS,
+        )
+
+    except ValueError as exc:
+        return (
+            error_response(
+                "INVALID_REQUEST",
+                str(exc),
+                request_id,
+            ),
+            EXIT_INVALID_REQUEST,
+        )
+
+    except Exception:
+        return (
+            error_response(
+                "INTERNAL_ERROR",
+                "An unexpected internal error occurred",
+                request_id,
+            ),
+            EXIT_INTERNAL_ERROR,
+        )
+
+
+def main() -> int:
+    """Read one request and emit exactly one JSON response."""
+
+    try:
+        raw = sys.stdin.read()
+        request = json.loads(raw)
+
+    except json.JSONDecodeError:
+        response = error_response(
+            "INVALID_JSON",
+            "Input is not valid JSON",
+        )
+        exit_code = EXIT_INVALID_REQUEST
+
+    except OSError:
+        response = error_response(
+            "INPUT_ERROR",
+            "Unable to read CLI input",
+        )
+        exit_code = EXIT_INVALID_REQUEST
+
+    else:
+        response, exit_code = handle_request(request)
+
+    sys.stdout.write(
+        json.dumps(response, indent=2, ensure_ascii=False) + "\n"
+    )
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

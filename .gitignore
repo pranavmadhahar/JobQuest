@@ -22,3 +22,6 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# Python package build metadata
+*.egg-info/
