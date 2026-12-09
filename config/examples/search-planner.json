@@ -71,7 +71,7 @@
         "capabilities": {
           "query_mode": "multiple",
           "location_mode": "multiple",
-          "pagination": true
+          "pagination": false
         },
         "limits": {}
       },
@@ -81,7 +81,7 @@
         "capabilities": {
           "query_mode": "multiple",
           "location_mode": "multiple",
-          "pagination": true
+          "pagination": false
         },
         "limits": {}
       }

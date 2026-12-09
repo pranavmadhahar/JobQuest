@@ -211,8 +211,8 @@ def test_get_capabilities():
     assert capabilities["source_id"] == "naukri"
     assert capabilities["provider"] == "apify"
     assert capabilities["actor_id"] == ACTOR_ID
-    assert capabilities["query_mode"] == "single"
-    assert capabilities["location_mode"] == "single"
+    assert capabilities["query_mode"] == "multiple"
+    assert capabilities["location_mode"] == "multiple"
     assert capabilities["pagination"] is False
     assert capabilities["execution_mode"] == "asynchronous"
     assert capabilities["collection_required"] is True
@@ -288,14 +288,24 @@ def test_resolve_location_rejects_empty_location():
 
 def test_build_actor_input_defaults():
     task = {
-        "query": "Python Developer",
-        "location": "Delhi",
+        "queries": ["Python Developer"],
+        "locations": [
+            "Delhi",
+            "Bangalore",
+            "Pune",
+            "Hyderabad",
+        ],
     }
 
     result = build_actor_input(task)
 
     assert result["keywords"] == ["Python Developer"]
-    assert result["cities"] == ["Delhi NCR"]
+    assert result["cities"] == [
+        "Delhi NCR",
+        "Bangalore",
+        "Pune",
+        "Hyderabad",
+    ]
     assert result["locations"] == []
     assert result["maxJobs"] == DEFAULT_MAX_JOBS
     assert result["maxPages"] == 5
@@ -312,8 +322,8 @@ def test_build_actor_input_defaults():
 def test_build_actor_input_custom_limits():
     result = build_actor_input(
         {
-            "query": "Backend Developer",
-            "location": "Mumbai",
+            "queries": ["Backend Developer"],
+            "locations": ["Mumbai"],
         },
         max_jobs=250,
         max_pages=10,
@@ -321,6 +331,10 @@ def test_build_actor_input_custom_limits():
         scrape_details=False,
         only_new_jobs=True,
     )
+
+    assert result["keywords"] == ["Backend Developer"]
+    assert result["cities"] == ["Mumbai"]
+    assert result["locations"] == []
 
     assert result["maxJobs"] == 250
     assert result["maxPages"] == 10
@@ -332,13 +346,15 @@ def test_build_actor_input_custom_limits():
 def test_build_actor_input_remote_location():
     result = build_actor_input(
         {
-            "query": "Python Developer",
-            "location": "Remote",
+            "queries": ["Python Developer"],
+            "locations": ["Remote"],
         }
     )
 
+    assert result["keywords"] == ["Python Developer"]
     assert result["workModes"] == ["remote"]
     assert result["cities"] == []
+    assert result["locations"] == []
 
 
 def test_build_actor_input_invalid_task():
@@ -354,8 +370,8 @@ def test_build_actor_input_invalid_max_jobs():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"]
             },
             max_jobs=0,
         )
@@ -367,8 +383,8 @@ def test_build_actor_input_max_jobs_exceeds_limit():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"]
             },
             max_jobs=1001,
         )
@@ -380,8 +396,8 @@ def test_build_actor_input_rejects_boolean_max_jobs():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"]
             },
             max_jobs=True,
         )
@@ -393,8 +409,8 @@ def test_build_actor_input_invalid_max_pages():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"]
             },
             max_pages=0,
         )
@@ -406,8 +422,8 @@ def test_build_actor_input_invalid_concurrency():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"],
             },
             max_concurrency=21,
         )
@@ -419,8 +435,8 @@ def test_build_actor_input_invalid_boolean_options():
     with pytest.raises(ValueError):
         build_actor_input(
             {
-                "query": "Python",
-                "location": "Delhi",
+                "queries": ["Python"],
+                "locations": ["Delhi"],
             },
             scrape_details="true",
         )
@@ -589,30 +605,36 @@ def test_execute_task_invalid_task():
     assert result["error"]["category"] == "invalid_request"
 
 
-def test_execute_task_rejects_multiple_queries():
-    result = execute_task(
-        make_task(
-            queries=["Python", "Django"],
-        ),
-        api_token="test-token",
-        transport=lambda *args, **kwargs: None,
-    )
 
-    assert result["status"] == "failed"
-    assert result["error"]["category"] == "invalid_request"
+def test_execute_task_accepts_multiple_queries():
+    task = make_task(queries=["Python", "Django"])
+
+    result, calls = execute_with_transport(task=task)
+
+    assert result["status"] == "running"
+    assert result["metadata"]["run_id"] == "run-123"
+    assert result["metadata"]["dataset_id"] == "dataset-123"
+
+    assert calls[0]["payload"]["keywords"] == [
+        "Python",
+        "Django",
+    ]
 
 
-def test_execute_task_rejects_multiple_locations():
-    result = execute_task(
-        make_task(
-            locations=["Delhi", "Mumbai"],
-        ),
-        api_token="test-token",
-        transport=lambda *args, **kwargs: None,
-    )
+def test_execute_task_accepts_multiple_locations():
+    task = make_task(locations=["Delhi", "Mumbai"])
 
-    assert result["status"] == "failed"
-    assert result["error"]["category"] == "invalid_request"
+    result, calls = execute_with_transport(task=task)
+
+    assert result["status"] == "running"
+    assert result["metadata"]["run_id"] == "run-123"
+    assert result["metadata"]["dataset_id"] == "dataset-123"
+
+    assert calls[0]["payload"]["cities"] == [
+        "Delhi NCR",
+        "Mumbai",
+    ]
+
 
 
 def test_execute_task_rejects_unsupported_action():
@@ -1053,3 +1075,16 @@ def test_collect_run_missing_transport():
     )
 
     assert result["status"] == "failed"
+
+
+def test_build_actor_input_remote_india_location():
+    result = build_actor_input(
+        {
+            "queries": ["Python Developer"],
+            "locations": ["Remote India"],
+        }
+    )
+
+    assert result["workModes"] == ["remote"]
+    assert result["cities"] == []
+    assert result["locations"] == []

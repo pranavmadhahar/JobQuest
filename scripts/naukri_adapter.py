@@ -98,13 +98,7 @@ CITY_ALIASES = {
     "mysuru": "Mysore",
     "trivandrum": "Thiruvananthapuram",
     "pondicherry": "Pondicherry",
-    "remote": "Remote",
-}
-
-WORK_MODES = {
-    "office": "office",
-    "hybrid": "hybrid",
-    "remote": "remote",
+    "remote india": "Remote",
 }
 
 ACTIVE_ACTOR_STATUSES = {
@@ -134,8 +128,8 @@ def get_capabilities() -> dict[str, Any]:
         "source_id": SOURCE_ID,
         "provider": "apify",
         "actor_id": ACTOR_ID,
-        "query_mode": "single",
-        "location_mode": "single",
+        "query_mode": "multiple",
+        "location_mode": "multiple",
         "pagination": False,
         "execution_mode": "asynchronous",
         "collection_required": True,
@@ -200,34 +194,33 @@ def validate_task(
     ):
         return None, {
             "category": "invalid_request",
-            "message": "queries must contain one non-empty search query",
-            "retryable": False,
-        }
-
-    if len(queries) != 1:
-        return None, {
-            "category": "invalid_request",
-            "message": "Naukri adapter accepts exactly one query per task",
+            "message": "queries must contain non-empty search queries",
             "retryable": False,
         }
 
     if (
         not isinstance(locations, list)
-        or len(locations) != 1
-        or not isinstance(locations[0], str)
-        or not locations[0].strip()
+        or not locations
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in locations
+        )
     ):
         return None, {
             "category": "invalid_request",
-            "message": "locations must contain exactly one non-empty location",
+            "message": "locations must contain non-empty locations",
             "retryable": False,
         }
 
     return {
         "task_id": task_id.strip(),
         "source_id": SOURCE_ID,
-        "query": queries[0].strip(),
-        "location": locations[0].strip(),
+        "queries": list(dict.fromkeys(
+            value.strip() for value in queries
+        )),
+        "locations": list(dict.fromkeys(
+            value.strip() for value in locations
+        )),
     }, None
 
 
@@ -290,22 +283,15 @@ def build_actor_input(
     if not isinstance(task, dict):
         raise ValueError("task must be a dictionary")
 
-    query = task.get("query")
-    location = task.get("location")
-
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("query must be a non-empty string")
-
-    if not isinstance(location, str) or not location.strip():
-        raise ValueError("location must be a non-empty string")
-
+    # Validate numeric configuration.
     if (
         isinstance(max_jobs, bool)
         or not isinstance(max_jobs, int)
-        or not 1 <= max_jobs <= MAX_ALLOWED_JOBS
+        or max_jobs <= 0
+        or max_jobs > MAX_ALLOWED_JOBS
     ):
         raise ValueError(
-            f"max_jobs must be between 1 and {MAX_ALLOWED_JOBS}"
+            f"max_jobs must be an integer between 1 and {MAX_ALLOWED_JOBS}"
         )
 
     if (
@@ -314,7 +300,7 @@ def build_actor_input(
         or not 1 <= max_pages <= MAX_ALLOWED_PAGES
     ):
         raise ValueError(
-            f"max_pages must be between 1 and {MAX_ALLOWED_PAGES}"
+            f"max_pages must be an integer between 1 and {MAX_ALLOWED_PAGES}"
         )
 
     if (
@@ -322,22 +308,87 @@ def build_actor_input(
         or not isinstance(max_concurrency, int)
         or not 1 <= max_concurrency <= 20
     ):
-        raise ValueError("max_concurrency must be between 1 and 20")
+        raise ValueError(
+            "max_concurrency must be an integer between 1 and 20"
+        )
 
+    # Validate Boolean configuration.
     if not isinstance(scrape_details, bool):
-        raise ValueError("scrape_details must be a boolean")
+        raise ValueError("scrape_details must be a Boolean")
 
     if not isinstance(only_new_jobs, bool):
-        raise ValueError("only_new_jobs must be a boolean")
+        raise ValueError("only_new_jobs must be a Boolean")
 
-    resolved = resolve_location(location)
+    queries = task.get("queries")
+    locations = task.get("locations")
+
+    if (
+        not isinstance(queries, list)
+        or not queries
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in queries
+        )
+    ):
+        raise ValueError("queries must contain non-empty search queries")
+
+    if (
+        not isinstance(locations, list)
+        or not locations
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in locations
+        )
+    ):
+        raise ValueError("locations must contain non-empty locations")
+
+    queries = list(dict.fromkeys(
+        value.strip() for value in queries
+    ))
+
+    locations = list(dict.fromkeys(
+        value.strip() for value in locations
+    ))
+
+    nationwide = any(
+        value.casefold() in {"india", "all india"}
+        for value in locations
+    )
+
+    if nationwide and len(locations) > 1:
+        raise ValueError(
+            "All India cannot be combined with specific locations"
+        )
+
+    resolved_locations = [
+        resolve_location(location)
+        for location in locations
+    ]
+
+    cities = list(dict.fromkeys(
+        city
+        for resolved in resolved_locations
+        for city in resolved["cities"]
+    ))
+
+    actor_locations = list(dict.fromkeys(
+        location
+        for resolved in resolved_locations
+        for location in resolved["locations"]
+    ))
+
+    work_modes = list(dict.fromkeys(
+        mode
+        for resolved in resolved_locations
+        for mode in resolved["work_modes"]
+    ))
 
     return {
-        "keywords": [query.strip()],
-        "cities": resolved["cities"],
-        "locations": resolved["locations"],
+        "keywords": queries,
+        "cities": cities,
+        "locations": actor_locations,
         "freshnessDays": "30",
-        "workModes": resolved["work_modes"],
+        "workModes": work_modes,
         "scrapeDetails": scrape_details,
         "onlyNewJobs": only_new_jobs,
         "maxJobs": max_jobs,
