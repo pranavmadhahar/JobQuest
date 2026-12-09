@@ -54,7 +54,7 @@
       },
       {
         "id": "adzuna",
-        "enabled": true,
+        "enabled": false,
         "capabilities": {
           "query_mode": "single",
           "location_mode": "single",

@@ -16,11 +16,19 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = PROJECT_ROOT / "config/examples/search-planner.json"
 
 
-def load_config():
+def load_config(*, enable_adzuna=False):
     payload = json.loads(
         CONFIG_PATH.read_text(encoding="utf-8")
     )
-    return payload["config"]
+    config = payload["config"]
+
+    if enable_adzuna:
+        for source in config["sources"]:
+            if source["id"] == "adzuna":
+                source["enabled"] = True
+                break
+
+    return config
 
 
 def test_initial_plan_covers_all_enabled_sources_and_families():
@@ -28,8 +36,8 @@ def test_initial_plan_covers_all_enabled_sources_and_families():
     plan = build_initial_plan(config)
 
     assert plan["plan_type"] == "initial"
-    assert plan["task_summary"]["total"] == 30
-    assert plan["task_summary"]["planned"] == 30
+    assert plan["task_summary"]["total"] == 18
+    assert plan["task_summary"]["planned"] == 18
 
     sources = {
         task["source_id"]
@@ -43,7 +51,6 @@ def test_initial_plan_covers_all_enabled_sources_and_families():
 
     assert sources == {
         "jooble",
-        "adzuna",
         "naukri",
         "indeed",
     }
@@ -55,7 +62,7 @@ def test_initial_plan_covers_all_enabled_sources_and_families():
 
 
 def test_initial_plan_covers_every_primary_search_term():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     plan = build_initial_plan(config)
 
     for family in config["role_families"]:
@@ -79,7 +86,7 @@ def test_initial_plan_covers_every_primary_search_term():
 
 
 def test_initial_plan_covers_every_configured_location():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     plan = build_initial_plan(config)
 
     for family in config["role_families"]:
@@ -103,7 +110,7 @@ def test_initial_plan_covers_every_configured_location():
 
 
 def test_source_specific_batching_is_respected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     plan = build_initial_plan(config)
 
     for task in plan["tasks"]:
@@ -125,7 +132,7 @@ def test_source_specific_batching_is_respected():
 
 
 def test_disabled_source_is_not_planned():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["sources"][0]["enabled"] = False
@@ -138,8 +145,27 @@ def test_disabled_source_is_not_planned():
     }
 
 
-def test_disabled_role_family_is_not_planned():
+def test_adzuna_is_disabled_by_default():
     config = load_config()
+
+    adzuna = next(
+        source
+        for source in config["sources"]
+        if source["id"] == "adzuna"
+    )
+
+    assert adzuna["enabled"] is False
+
+    plan = build_initial_plan(config)
+
+    assert "adzuna" not in {
+        task["source_id"]
+        for task in plan["tasks"]
+    }
+
+
+def test_disabled_role_family_is_not_planned():
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["role_families"][0]["enabled"] = False
@@ -153,7 +179,7 @@ def test_disabled_role_family_is_not_planned():
 
 
 def test_task_ids_are_stable():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     first = build_initial_plan(config)
     second = build_initial_plan(config)
@@ -172,7 +198,7 @@ def test_task_ids_are_stable():
 
 
 def test_new_tasks_start_as_planned():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     plan = build_initial_plan(config)
 
     assert all(
@@ -182,7 +208,7 @@ def test_new_tasks_start_as_planned():
 
 
 def test_initial_plan_does_not_claim_discovery_coverage():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     plan = build_initial_plan(config)
 
     for item in plan["coverage"]:
@@ -190,7 +216,7 @@ def test_initial_plan_does_not_claim_discovery_coverage():
 
 
 def test_coverage_gap_proposes_alternative_terms():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -230,7 +256,7 @@ def test_coverage_gap_proposes_alternative_terms():
 
 
 def test_low_yield_can_trigger_expansion_independently():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -257,7 +283,7 @@ def test_low_yield_can_trigger_expansion_independently():
 
 
 def test_master_switch_disables_all_expansion():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"]["enabled"] = False
@@ -286,7 +312,7 @@ def test_master_switch_disables_all_expansion():
 
 
 def test_coverage_expansion_can_be_disabled_independently():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"][
@@ -318,7 +344,7 @@ def test_coverage_expansion_can_be_disabled_independently():
 
 
 def test_low_yield_expansion_can_be_disabled_independently():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"][
@@ -350,7 +376,7 @@ def test_low_yield_expansion_can_be_disabled_independently():
 
 
 def test_alternative_terms_can_be_disabled():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"][
@@ -386,7 +412,7 @@ def test_alternative_terms_can_be_disabled():
 
 
 def test_observation_suggested_terms_can_be_disabled():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"][
@@ -424,7 +450,7 @@ def test_observation_suggested_terms_can_be_disabled():
 
 
 def test_searched_terms_are_not_repeated():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -455,7 +481,7 @@ def test_searched_terms_are_not_repeated():
 
 
 def test_suggested_terms_are_used_when_enabled():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -488,7 +514,7 @@ def test_suggested_terms_are_used_when_enabled():
 
 
 def test_pagination_continues_when_supported():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -520,7 +546,7 @@ def test_pagination_continues_when_supported():
 
 
 def test_pagination_is_not_created_for_unsupported_source():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     jooble = next(
@@ -557,7 +583,7 @@ def test_pagination_is_not_created_for_unsupported_source():
 
 
 def test_pagination_can_be_disabled_independently():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"][
@@ -590,7 +616,7 @@ def test_pagination_can_be_disabled_independently():
 
 
 def test_duplicate_expansion_proposals_are_removed():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -631,7 +657,7 @@ def test_unknown_source_is_rejected():
 
 
 def test_unknown_role_family_is_rejected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -643,7 +669,7 @@ def test_unknown_role_family_is_rejected():
 
 
 def test_invalid_observation_flag_is_rejected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     observation = {
         "source_id": "adzuna",
@@ -690,7 +716,7 @@ def test_completed_task_state_is_preserved():
 
 
 def test_previous_tasks_remain_in_execution_state():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     initial = build_initial_plan(config)
     previous_task = initial["tasks"][0]
@@ -715,7 +741,7 @@ def test_previous_tasks_remain_in_execution_state():
 
 
 def test_failed_and_blocked_states_are_preserved():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
 
     initial = build_initial_plan(config)
     known_tasks = {}
@@ -786,7 +812,7 @@ def test_missing_discovery_policy_is_rejected():
 
 
 def test_missing_policy_setting_is_rejected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     del config["discovery_policy"]["adaptive_expansion"]["enabled"]
@@ -796,7 +822,7 @@ def test_missing_policy_setting_is_rejected():
 
 
 def test_unexpected_policy_setting_is_rejected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"]["unexpected"] = True
@@ -806,7 +832,7 @@ def test_unexpected_policy_setting_is_rejected():
 
 
 def test_non_boolean_policy_setting_is_rejected():
-    config = load_config()
+    config = load_config(enable_adzuna=True)
     config = copy.deepcopy(config)
 
     config["discovery_policy"]["adaptive_expansion"]["enabled"] = "true"
