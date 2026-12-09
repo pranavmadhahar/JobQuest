@@ -172,18 +172,21 @@ def _collect_jobs(tasks: list[dict]) -> list[dict]:
     return jobs
 
 
+
 def execute_discovery(
     plan: dict,
     *,
-    allow_apify_runs: bool = False,
+    allow_apify_execution: bool = False,
+    allow_apify_collection: bool = True,
     api_keys: dict | None = None,
     transports: dict | None = None,
     apify_state_path=DEFAULT_STATE_PATH,
 ) -> dict:
     """Execute planned searches and resume previously running Actor runs.
 
-    Apify execution and collection are disabled unless explicitly enabled.
-    The existing shared daily Apify quota remains in force.
+    Starting new Apify Actor runs is disabled unless explicitly enabled.
+    Collection of existing Apify runs is enabled by default.
+    The shared daily Apify execution quota remains in force.
 
     Note: the daily quota does not enforce the monthly $5 compute allowance.
     """
@@ -196,8 +199,15 @@ def execute_discovery(
     if not isinstance(planned_tasks, list):
         raise ValueError("plan.tasks must be a list")
 
-    if not isinstance(allow_apify_runs, bool):
-        raise ValueError("allow_apify_runs must be a boolean")
+    if not isinstance(allow_apify_execution, bool):
+        raise ValueError(
+            "allow_apify_execution must be a boolean"
+        )
+
+    if not isinstance(allow_apify_collection, bool):
+        raise ValueError(
+            "allow_apify_collection must be a boolean"
+        )
 
     api_keys = api_keys or {}
     transports = transports or {}
@@ -222,9 +232,15 @@ def execute_discovery(
                 f"Unsupported task status: {status}"
             )
 
-        if source_id in APIFY_SOURCES and not allow_apify_runs:
-            tasks.append(task)
-            continue
+        # Apify execution and collection have separate permissions.
+        if source_id in APIFY_SOURCES:
+            if status == "planned" and not allow_apify_execution:
+                tasks.append(task)
+                continue
+
+            if status == "running" and not allow_apify_collection:
+                tasks.append(task)
+                continue
 
         if status == "running":
             if source_id not in APIFY_SOURCES:

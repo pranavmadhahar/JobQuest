@@ -48,6 +48,7 @@ def error_response(
     }
 
 
+
 def handle_request(request: dict) -> tuple[dict, int]:
     """Validate and dispatch one JSON CLI request."""
 
@@ -180,14 +181,24 @@ def handle_request(request: dict) -> tuple[dict, int]:
                     "payload.plan must be an object"
                 )
 
-            allow_apify_runs = payload.get(
-                "allow_apify_runs",
+            allow_apify_execution = payload.get(
+                "allow_apify_execution",
                 False,
             )
 
-            if not isinstance(allow_apify_runs, bool):
+            allow_apify_collection = payload.get(
+                "allow_apify_collection",
+                True,
+            )
+
+            if not isinstance(allow_apify_execution, bool):
                 raise ValueError(
-                    "payload.allow_apify_runs must be a boolean"
+                    "payload.allow_apify_execution must be a boolean"
+                )
+
+            if not isinstance(allow_apify_collection, bool):
+                raise ValueError(
+                    "payload.allow_apify_collection must be a boolean"
                 )
 
             api_keys = {
@@ -197,7 +208,8 @@ def handle_request(request: dict) -> tuple[dict, int]:
 
             result = discovery.execute_discovery(
                 plan,
-                allow_apify_runs=allow_apify_runs,
+                allow_apify_execution=allow_apify_execution,
+                allow_apify_collection=allow_apify_collection,
                 api_keys=api_keys,
             )
 
@@ -230,6 +242,7 @@ def handle_request(request: dict) -> tuple[dict, int]:
             ),
             EXIT_INTERNAL_ERROR,
         )
+
 
 
 def main() -> int:

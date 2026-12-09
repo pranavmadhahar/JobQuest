@@ -110,7 +110,6 @@ def test_invalid_json_request_type():
     assert response["error"]["code"] == "INVALID_REQUEST"
 
 
-
 def test_discovery_execution_request(monkeypatch):
     from scripts import jobquest_cli
 
@@ -157,7 +156,11 @@ def test_discovery_execution_request(monkeypatch):
     assert response["result"]["job_count"] == 1
 
     assert captured["plan"] == plan
-    assert captured["kwargs"]["allow_apify_runs"] is False
+
+    # Verify safe defaults.
+    assert captured["kwargs"]["allow_apify_execution"] is False
+    assert captured["kwargs"]["allow_apify_collection"] is True
+
     assert captured["kwargs"]["api_keys"] == {
         "jooble": "jooble-test-key",
         "apify": "apify-test-token",
@@ -184,14 +187,48 @@ def test_discovery_execution_can_enable_apify(monkeypatch):
             "discovery.execute",
             {
                 "plan": {"tasks": []},
-                "allow_apify_runs": True,
+                "allow_apify_execution": True,
             },
         )
     )
 
     assert exit_code == EXIT_SUCCESS
     assert response["ok"] is True
-    assert captured["kwargs"]["allow_apify_runs"] is True
+
+    assert captured["kwargs"]["allow_apify_execution"] is True
+    assert captured["kwargs"]["allow_apify_collection"] is True
+
+
+def test_discovery_execution_can_disable_apify_collection(monkeypatch):
+    from scripts import jobquest_cli
+
+    captured = {}
+
+    def fake_execute_discovery(plan, **kwargs):
+        captured["kwargs"] = kwargs
+        return {"jobs": [], "job_count": 0}
+
+    monkeypatch.setattr(
+        jobquest_cli.discovery,
+        "execute_discovery",
+        fake_execute_discovery,
+    )
+
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {
+                "plan": {"tasks": []},
+                "allow_apify_collection": False,
+            },
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+
+    assert captured["kwargs"]["allow_apify_execution"] is False
+    assert captured["kwargs"]["allow_apify_collection"] is False
 
 
 def test_discovery_execution_accepts_saved_execution_state(monkeypatch):
@@ -201,6 +238,7 @@ def test_discovery_execution_accepts_saved_execution_state(monkeypatch):
 
     def fake_execute_discovery(plan, **kwargs):
         captured["plan"] = plan
+        captured["kwargs"] = kwargs
         return {"jobs": [], "job_count": 0}
 
     monkeypatch.setattr(
@@ -232,18 +270,38 @@ def test_discovery_execution_accepts_saved_execution_state(monkeypatch):
 
     assert exit_code == EXIT_SUCCESS
     assert response["ok"] is True
+
     assert captured["plan"] == {
         "tasks": execution_state["tasks"]
     }
 
+    assert captured["kwargs"]["allow_apify_execution"] is False
+    assert captured["kwargs"]["allow_apify_collection"] is True
 
-def test_discovery_execution_rejects_invalid_apify_flag():
+
+def test_discovery_execution_rejects_invalid_execution_flag():
     response, exit_code = handle_request(
         make_request(
             "discovery.execute",
             {
                 "plan": {"tasks": []},
-                "allow_apify_runs": "true",
+                "allow_apify_execution": "true",
+            },
+        )
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_discovery_execution_rejects_invalid_collection_flag():
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {
+                "plan": {"tasks": []},
+                "allow_apify_collection": "false",
             },
         )
     )

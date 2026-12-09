@@ -121,7 +121,7 @@ def test_enabled_apify_task_starts_actor_run(monkeypatch, tmp_path):
 
     result = orchestrator.execute_discovery(
         {"tasks": [task]},
-        allow_apify_runs=True,
+        allow_apify_execution=True,
         api_keys={"apify": "test-token"},
         apify_state_path=tmp_path / "usage.json",
     )
@@ -174,7 +174,7 @@ def test_running_naukri_task_collects_completed_actor_run(monkeypatch):
 
     result = orchestrator.execute_discovery(
         {"tasks": [task]},
-        allow_apify_runs=True,
+        allow_apify_collection=True,
         api_keys={"apify": "test-token"},
     )
 
@@ -221,7 +221,7 @@ def test_running_actor_remains_pending_when_still_running(monkeypatch):
 
     result = orchestrator.execute_discovery(
         {"tasks": [task]},
-        allow_apify_runs=True,
+        allow_apify_collection=True
     )
 
     saved_task = result["execution_state"]["tasks"][0]
@@ -265,7 +265,7 @@ def test_failed_collection_preserves_actor_identifiers(monkeypatch):
 
     result = orchestrator.execute_discovery(
         {"tasks": [task]},
-        allow_apify_runs=True,
+        allow_apify_collection=True
     )
 
     saved_task = result["execution_state"]["tasks"][0]
@@ -304,7 +304,6 @@ def test_terminal_tasks_are_not_executed(monkeypatch):
 
     result = orchestrator.execute_discovery(
         {"tasks": tasks},
-        allow_apify_runs=True,
     )
 
     assert result["task_results"] == []
@@ -384,3 +383,71 @@ def test_job_collection_deduplicates_by_source_job_id():
     jobs = orchestrator._collect_jobs(tasks)
 
     assert len(jobs) == 1
+
+
+
+def test_running_actor_is_collected_by_default(monkeypatch):
+    task = make_task(
+        "naukri-1",
+        "naukri",
+        status="running",
+        metadata={
+            "run_id": "run-123",
+            "dataset_id": "dataset-123",
+        },
+    )
+
+    calls = []
+
+    def fake_collect_run(run_id, **kwargs):
+        calls.append(run_id)
+
+        return {
+            "task_id": "naukri-1",
+            "source_id": "naukri",
+            "status": "completed",
+            "records": [],
+            "metadata": {},
+        }
+
+    monkeypatch.setattr(
+        orchestrator.naukri_adapter,
+        "collect_run",
+        fake_collect_run,
+    )
+
+    result = orchestrator.execute_discovery(
+        {"tasks": [task]}
+    )
+
+    assert calls == ["run-123"]
+    assert result["execution_state"]["tasks"][0]["status"] == "completed"
+
+
+def test_running_actor_collection_can_be_disabled(monkeypatch):
+    task = make_task(
+        "naukri-1",
+        "naukri",
+        status="running",
+        metadata={
+            "run_id": "run-123",
+            "dataset_id": "dataset-123",
+        },
+    )
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Actor collection should not be called")
+
+    monkeypatch.setattr(
+        orchestrator.naukri_adapter,
+        "collect_run",
+        unexpected_call,
+    )
+
+    result = orchestrator.execute_discovery(
+        {"tasks": [task]},
+        allow_apify_collection=False,
+    )
+
+    assert result["execution_state"]["tasks"][0]["status"] == "running"
+    assert len(result["pending_tasks"]) == 1

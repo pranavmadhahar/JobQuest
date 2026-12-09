@@ -18,7 +18,7 @@ The CLI reads exactly one JSON request from stdin.
 
 It writes exactly one JSON response to stdout.
 
-Diagnostic logs must go to stderr. Credentials and secrets must never appear in requests, responses or logs.
+Diagnostic logs must go to stderr. Credentials and secrets must never appear in requests, responses, or logs.
 
 ## Request envelope
 
@@ -35,7 +35,9 @@ The current contract version is `1`.
 
 ## Supported operations
 
-### planner.initial
+### 1. planner.initial
+
+Creates the initial search plan.
 
 Payload:
 
@@ -48,9 +50,14 @@ Payload:
 }
 ```
 
-Creates the initial search plan.
+Fields:
 
-### planner.expand
+- `config`: Candidate, search, and source configuration.
+- `execution_state`: Optional state from a previous discovery cycle. Defaults to an empty task list.
+
+### 2. planner.expand
+
+Creates an adaptive expansion plan using execution observations and existing task state.
 
 Payload:
 
@@ -64,7 +71,149 @@ Payload:
 }
 ```
 
-Creates an adaptive expansion plan using execution observations and existing task state.
+Fields:
+
+- `config`: Candidate, search, and source configuration.
+- `observations`: Discovery observations used to guide further searches. Defaults to an empty list.
+- `execution_state`: Optional state from a previous discovery cycle.
+
+### 3. discovery.execute
+
+Executes planned searches and collects results from eligible sources. It can also resume collection of previously started Apify Actor runs.
+
+Payload:
+
+```json
+{
+  "plan": {
+    "tasks": []
+  },
+  "allow_apify_execution": false,
+  "allow_apify_collection": true
+}
+```
+
+Alternatively, an existing execution state can be supplied:
+
+```json
+{
+  "execution_state": {
+    "tasks": []
+  },
+  "allow_apify_execution": false,
+  "allow_apify_collection": true
+}
+```
+
+The CLI converts the supplied execution state into a discovery plan for processing.
+
+#### Payload fields
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `plan` | object | One of `plan` or `execution_state` | — |
+| `execution_state` | object | One of `plan` or `execution_state` | — |
+| `allow_apify_execution` | boolean | No | `false` |
+| `allow_apify_collection` | boolean | No | `true` |
+
+Both permission fields must be actual JSON booleans.
+
+#### Apify permission behaviour
+
+Apify execution and collection are controlled independently.
+
+**`allow_apify_execution`**
+
+Controls whether new Apify Actor runs may be started.
+
+- Defaults to `false`.
+- Must be explicitly enabled to start new Actor runs.
+- The shared daily Apify execution quota remains in force.
+
+**`allow_apify_collection`**
+
+Controls whether previously started, running Apify Actor runs may be collected.
+
+- Defaults to `true`.
+- Can be disabled independently.
+- Collection checks the existing run status and, when completed, retrieves its dataset.
+- Collection is bounded: it does not poll repeatedly or retry automatically.
+- Collection does not start a new Actor run or consume an additional daily Actor execution quota slot.
+- Collection still makes external API requests.
+
+The daily execution quota does not enforce the monthly $5 Apify compute allowance. The monthly allowance must therefore be monitored separately.
+
+These permissions apply to Apify tasks. Other providers follow their respective execution and credential requirements.
+
+#### Example: allow new Apify executions
+
+```json
+{
+  "plan": {
+    "tasks": []
+  },
+  "allow_apify_execution": true,
+  "allow_apify_collection": true
+}
+```
+
+#### Example: collect existing runs without starting new ones
+
+```json
+{
+  "execution_state": {
+    "tasks": []
+  },
+  "allow_apify_execution": false,
+  "allow_apify_collection": true
+}
+```
+
+#### Example: disable all Apify interaction
+
+```json
+{
+  "plan": {
+    "tasks": []
+  },
+  "allow_apify_execution": false,
+  "allow_apify_collection": false
+}
+```
+
+## Provider credentials
+
+Provider credentials are obtained from the Python runtime's configured environment.
+
+Currently supported environment variables include:
+
+| Provider | Environment variable |
+|---|---|
+| Jooble | `JOOBLE_API_KEY` |
+| Apify | `APIFY_API_TOKEN` |
+
+Credentials must never be supplied by Hermes in the JSON request payload.
+
+Missing credentials or provider-specific failures must be represented through the discovery result rather than exposing secrets.
+
+## Discovery result
+
+A successful `discovery.execute` response contains a result with the following structure:
+
+| Field | Description |
+|---|---|
+| `jobs` | Collected job records |
+| `job_count` | Number of collected jobs |
+| `task_results` | Results from tasks processed during this execution |
+| `execution_state` | Updated task state, including task status and metadata |
+| `observations` | Observations derived from task outcomes |
+| `pending_tasks` | Tasks still planned or running |
+| `failed_tasks` | Tasks that failed or were blocked |
+| `summary` | Aggregate task and job counts |
+
+The execution state should be preserved between discovery cycles. It allows subsequent calls to resume eligible running tasks without unnecessarily starting new Actor runs.
+
+The result may contain additional fields as the discovery engine evolves.
 
 ## Success response
 
@@ -96,11 +245,11 @@ Creates an adaptive expansion plan using execution observations and existing tas
 
 | Code | Meaning |
 |---|---|
-| INVALID_JSON | Input is not valid JSON |
-| INVALID_REQUEST | Missing or invalid request fields |
-| UNSUPPORTED_OPERATION | Operation is not implemented |
-| INPUT_ERROR | CLI input could not be read |
-| INTERNAL_ERROR | Unexpected internal failure |
+| `INVALID_JSON` | Input is not valid JSON |
+| `INVALID_REQUEST` | Missing or invalid request fields |
+| `UNSUPPORTED_OPERATION` | Operation is not implemented |
+| `INPUT_ERROR` | CLI input could not be read |
+| `INTERNAL_ERROR` | Unexpected internal failure |
 
 ## Process exit codes
 
@@ -113,12 +262,12 @@ Creates an adaptive expansion plan using execution observations and existing tas
 
 The JSON response is authoritative. Hermes should not depend on Python traceback text or internal exception names.
 
-## Compatibility
+## Compatibility and safety
 
-New operations may be added without changing the request and response envelopes.
-
-Breaking changes to the envelope require a contract version change.
-
-Provider credentials must be obtained from the Python runtime's configured environment, never supplied by Hermes in the request payload.
-
-The CLI must not initiate unapproved paid usage.
+- New operations may be added without changing the request and response envelopes.
+- Breaking changes to the envelope require a contract version change.
+- Provider credentials must be obtained from the Python runtime's configured environment, never supplied by Hermes in the request payload.
+- New paid Apify Actor executions must remain opt-in.
+- Existing Actor collection must remain independently controllable.
+- The CLI must not silently initiate unapproved paid usage.
+- Execution state should be retained by the calling integration so that discovery can resume across separate invocations.
