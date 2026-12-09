@@ -1,0 +1,256 @@
+"""Tests for the JobQuest Hermes plugin CLI bridge."""
+
+import json
+
+from plugins.hermes import tools
+
+
+class FakeState:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+
+def cli_success(result):
+    return {
+        "ok": True,
+        "result": result,
+    }
+
+
+def test_search_creates_plan_executes_and_saves_state(monkeypatch):
+    state = FakeState()
+    calls = []
+
+    plan = {
+        "plan_type": "initial",
+        "tasks": [{"task_id": "task-1"}],
+    }
+
+    discovery_result = {
+        "jobs": [{"title": "Operations Manager"}],
+        "job_count": 1,
+        "execution_state": {
+            "tasks": [{"task_id": "task-1", "status": "completed"}],
+        },
+        "observations": [{"source_id": "jooble"}],
+        "pending_tasks": [],
+        "failed_tasks": [],
+        "summary": {"total_tasks": 1, "job_count": 1},
+    }
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+
+        if operation == "planner.initial":
+            return cli_success(plan)
+
+        if operation == "discovery.execute":
+            return cli_success(discovery_result)
+
+        raise AssertionError(operation)
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+
+    handlers = tools.build_handlers(state)
+    response = json.loads(handlers["jobquest_search"]({}))
+
+    assert response["ok"] is True
+    assert response["job_count"] == 1
+
+    assert [call[0] for call in calls] == [
+        "planner.initial",
+        "discovery.execute",
+    ]
+
+    assert calls[1][1]["allow_apify_execution"] is False
+    assert calls[1][1]["allow_apify_collection"] is True
+
+    assert state.get("execution_state") == (
+        discovery_result["execution_state"]
+    )
+    assert state.get("observations") == (
+        discovery_result["observations"]
+    )
+
+
+def test_search_can_explicitly_allow_apify_execution(monkeypatch):
+    state = FakeState()
+    calls = []
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+
+        if operation == "planner.initial":
+            return cli_success({"tasks": []})
+
+        return cli_success({
+            "jobs": [],
+            "execution_state": {"tasks": []},
+            "observations": [],
+        })
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+
+    handlers = tools.build_handlers(state)
+    response = json.loads(
+        handlers["jobquest_search"]({
+            "allow_apify_execution": True,
+        })
+    )
+
+    assert response["ok"] is True
+    assert calls[1][1]["allow_apify_execution"] is True
+
+
+def test_search_rejects_non_boolean_apify_permission():
+    handlers = tools.build_handlers(FakeState())
+
+    response = json.loads(
+        handlers["jobquest_search"]({
+            "allow_apify_execution": "yes",
+        })
+    )
+
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_ARGUMENT"
+
+
+def test_resume_uses_saved_state_without_new_actor_execution(monkeypatch):
+    state = FakeState()
+    saved_state = {
+        "tasks": [{"task_id": "task-1", "status": "running"}],
+    }
+    state.set("execution_state", saved_state)
+
+    calls = []
+
+    result = {
+        "jobs": [{"title": "Business Development Manager"}],
+        "job_count": 1,
+        "execution_state": {
+            "tasks": [{"task_id": "task-1", "status": "completed"}],
+        },
+        "observations": [],
+        "pending_tasks": [],
+        "failed_tasks": [],
+        "summary": {"total_tasks": 1, "job_count": 1},
+    }
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+        return cli_success(result)
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+
+    handlers = tools.build_handlers(state)
+    response = json.loads(handlers["jobquest_resume"]({}))
+
+    assert response["ok"] is True
+    assert response["job_count"] == 1
+
+    operation, payload = calls[0]
+
+    assert operation == "discovery.execute"
+    assert payload["execution_state"] == saved_state
+    assert payload["allow_apify_execution"] is False
+    assert payload["allow_apify_collection"] is True
+
+    assert state.get("execution_state") == result["execution_state"]
+
+
+def test_resume_can_disable_apify_collection(monkeypatch):
+    state = FakeState()
+    state.set("execution_state", {"tasks": []})
+
+    captured = {}
+
+    def fake_run_cli(operation, payload):
+        captured.update(payload)
+        return cli_success({
+            "execution_state": {"tasks": []},
+            "observations": [],
+        })
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+
+    handlers = tools.build_handlers(state)
+    response = json.loads(
+        handlers["jobquest_resume"]({
+            "allow_apify_collection": False,
+        })
+    )
+
+    assert response["ok"] is True
+    assert captured["allow_apify_collection"] is False
+    assert captured["allow_apify_execution"] is False
+
+
+def test_resume_requires_saved_execution_state():
+    handlers = tools.build_handlers(FakeState())
+
+    response = json.loads(handlers["jobquest_resume"]({}))
+
+    assert response["ok"] is False
+    assert response["error"]["code"] == "NO_EXECUTION_STATE"
+
+
+def test_expand_uses_saved_state_and_observations(monkeypatch):
+    state = FakeState()
+
+    saved_state = {
+        "tasks": [{"task_id": "task-1", "status": "completed"}],
+    }
+    observations = [{"source_id": "jooble", "has_more": True}]
+
+    state.set("execution_state", saved_state)
+    state.set("observations", observations)
+
+    calls = []
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+
+        if operation == "planner.expand":
+            return cli_success({
+                "plan_type": "expansion",
+                "tasks": [{"task_id": "task-2"}],
+            })
+
+        return cli_success({
+            "jobs": [],
+            "job_count": 0,
+            "execution_state": {"tasks": []},
+            "observations": [],
+            "pending_tasks": [],
+            "failed_tasks": [],
+            "summary": {"total_tasks": 0, "job_count": 0},
+        })
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+
+    handlers = tools.build_handlers(state)
+    response = json.loads(handlers["jobquest_expand"]({}))
+
+    assert response["ok"] is True
+
+    assert calls[0][0] == "planner.expand"
+    assert calls[0][1]["execution_state"] == saved_state
+    assert calls[0][1]["observations"] == observations
+
+    assert calls[1][0] == "discovery.execute"
+    assert calls[1][1]["allow_apify_execution"] is False
+
+
+def test_expand_requires_saved_execution_state():
+    handlers = tools.build_handlers(FakeState())
+
+    response = json.loads(handlers["jobquest_expand"]({}))
+
+    assert response["ok"] is False
+    assert response["error"]["code"] == "NO_EXECUTION_STATE"

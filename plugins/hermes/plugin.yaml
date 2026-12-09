@@ -1,0 +1,8 @@
+name: jobquest
+version: 0.1.0
+description: Job discovery and research assistant powered by the JobQuest engine.
+
+provides_tools:
+  - jobquest_search
+  - jobquest_resume
+  - jobquest_expand
