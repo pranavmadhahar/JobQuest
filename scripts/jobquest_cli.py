@@ -12,9 +12,11 @@ import sys
 try:
     from . import adaptive_search_planner as planner
     from . import discovery_orchestrator as discovery
+    from . import planner_config_adapter
 except ImportError:
     import adaptive_search_planner as planner
     from scripts import discovery_orchestrator as discovery
+    from scripts import planner_config_adapter
 
 
 CLI_VERSION = 1
@@ -129,7 +131,10 @@ def handle_request(request: dict) -> tuple[dict, int]:
         if operation in {"planner.initial", "planner.expand"}:
             config = payload.get("config")
 
-            if not isinstance(config, dict):
+            if config is None:
+                config = planner_config_adapter.load_planner_config()
+
+            elif not isinstance(config, dict):
                 raise ValueError(
                     "payload.config must be an object"
                 )

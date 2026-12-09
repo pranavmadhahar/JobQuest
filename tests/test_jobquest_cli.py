@@ -322,3 +322,162 @@ def test_discovery_execution_requires_plan_or_execution_state():
     assert exit_code == EXIT_INVALID_REQUEST
     assert response["ok"] is False
     assert response["error"]["code"] == "INVALID_REQUEST"
+
+
+
+def test_initial_planning_loads_local_preferences_when_config_missing(
+    monkeypatch,
+):
+    from scripts import jobquest_cli
+
+    expected_config = load_config()
+    captured = {}
+
+    def fake_load_planner_config():
+        return expected_config
+
+    def fake_build_initial_plan(config, *, known_tasks=None):
+        captured["config"] = config
+        captured["known_tasks"] = known_tasks
+
+        return {
+            "plan_type": "initial",
+            "tasks": [],
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.planner_config_adapter,
+        "load_planner_config",
+        fake_load_planner_config,
+    )
+
+    monkeypatch.setattr(
+        jobquest_cli.planner,
+        "build_initial_plan",
+        fake_build_initial_plan,
+    )
+
+    response, exit_code = handle_request(
+        make_request("planner.initial", {})
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"]["plan_type"] == "initial"
+
+    assert captured["config"] == expected_config
+    assert captured["known_tasks"] == {}
+
+
+def test_initial_planning_loads_local_preferences_when_config_is_null(
+    monkeypatch,
+):
+    from scripts import jobquest_cli
+
+    expected_config = load_config()
+    captured = {}
+
+    monkeypatch.setattr(
+        jobquest_cli.planner_config_adapter,
+        "load_planner_config",
+        lambda: expected_config,
+    )
+
+    def fake_build_initial_plan(config, *, known_tasks=None):
+        captured["config"] = config
+
+        return {
+            "plan_type": "initial",
+            "tasks": [],
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.planner,
+        "build_initial_plan",
+        fake_build_initial_plan,
+    )
+
+    response, exit_code = handle_request(
+        make_request(
+            "planner.initial",
+            {"config": None},
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert captured["config"] == expected_config
+
+
+def test_expansion_planning_loads_local_preferences_when_config_missing(
+    monkeypatch,
+):
+    from scripts import jobquest_cli
+
+    expected_config = load_config()
+    captured = {}
+
+    monkeypatch.setattr(
+        jobquest_cli.planner_config_adapter,
+        "load_planner_config",
+        lambda: expected_config,
+    )
+
+    def fake_build_expansion_plan(
+        config,
+        observations,
+        *,
+        known_tasks=None,
+    ):
+        captured["config"] = config
+        captured["observations"] = observations
+
+        return {
+            "plan_type": "expansion",
+            "tasks": [],
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.planner,
+        "build_expansion_plan",
+        fake_build_expansion_plan,
+    )
+
+    response, exit_code = handle_request(
+        make_request(
+            "planner.expand",
+            {"observations": []},
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert captured["config"] == expected_config
+    assert captured["observations"] == []
+
+
+def test_planner_config_loading_errors_are_returned_cleanly(
+    monkeypatch,
+):
+    from scripts import jobquest_cli
+
+    def fail_loading():
+        raise ValueError(
+            "Configure at least one role in "
+            "'job_search.target_roles'"
+        )
+
+    monkeypatch.setattr(
+        jobquest_cli.planner_config_adapter,
+        "load_planner_config",
+        fail_loading,
+    )
+
+    response, exit_code = handle_request(
+        make_request("planner.initial", {})
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
+    assert "target_roles" in response["error"]["message"]
