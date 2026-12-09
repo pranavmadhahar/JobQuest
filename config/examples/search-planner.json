@@ -80,10 +80,13 @@
         "enabled": true,
         "capabilities": {
           "query_mode": "multiple",
-          "location_mode": "multiple",
+          "location_mode": "single",
           "pagination": false
         },
-        "limits": {}
+        "limits": {
+          "max_queries_per_request": 10,
+          "max_locations_per_request": 1
+        }
       }
     ],
     "discovery_policy": {

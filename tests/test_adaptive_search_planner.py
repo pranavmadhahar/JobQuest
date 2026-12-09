@@ -28,8 +28,8 @@ def test_initial_plan_covers_all_enabled_sources_and_families():
     plan = build_initial_plan(config)
 
     assert plan["plan_type"] == "initial"
-    assert plan["task_summary"]["total"] == 28
-    assert plan["task_summary"]["planned"] == 28
+    assert plan["task_summary"]["total"] == 30
+    assert plan["task_summary"]["planned"] == 30
 
     sources = {
         task["source_id"]
@@ -115,9 +115,13 @@ def test_source_specific_batching_is_respected():
         if source_id in {"jooble", "adzuna"}:
             assert len(task["locations"]) == 1
 
-        if source_id in {"naukri", "indeed"}:
+        if source_id == "naukri":
             assert len(task["queries"]) == 3
             assert len(task["locations"]) == 2
+
+        if source_id == "indeed":
+            assert len(task["queries"]) == 3
+            assert len(task["locations"]) == 1
 
 
 def test_disabled_source_is_not_planned():
