@@ -108,3 +108,159 @@ def test_invalid_json_request_type():
 
     assert exit_code == EXIT_INVALID_REQUEST
     assert response["error"]["code"] == "INVALID_REQUEST"
+
+
+
+def test_discovery_execution_request(monkeypatch):
+    from scripts import jobquest_cli
+
+    captured = {}
+
+    def fake_execute_discovery(plan, **kwargs):
+        captured["plan"] = plan
+        captured["kwargs"] = kwargs
+
+        return {
+            "jobs": [{"title": "Python Developer"}],
+            "job_count": 1,
+            "execution_state": {"tasks": []},
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.discovery,
+        "execute_discovery",
+        fake_execute_discovery,
+    )
+
+    monkeypatch.setenv("JOOBLE_API_KEY", "jooble-test-key")
+    monkeypatch.setenv("APIFY_API_TOKEN", "apify-test-token")
+
+    plan = {
+        "tasks": [
+            {
+                "task_id": "jooble-1",
+                "source_id": "jooble",
+                "status": "planned",
+            }
+        ]
+    }
+
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {"plan": plan},
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"]["job_count"] == 1
+
+    assert captured["plan"] == plan
+    assert captured["kwargs"]["allow_apify_runs"] is False
+    assert captured["kwargs"]["api_keys"] == {
+        "jooble": "jooble-test-key",
+        "apify": "apify-test-token",
+    }
+
+
+def test_discovery_execution_can_enable_apify(monkeypatch):
+    from scripts import jobquest_cli
+
+    captured = {}
+
+    def fake_execute_discovery(plan, **kwargs):
+        captured["kwargs"] = kwargs
+        return {"jobs": [], "job_count": 0}
+
+    monkeypatch.setattr(
+        jobquest_cli.discovery,
+        "execute_discovery",
+        fake_execute_discovery,
+    )
+
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {
+                "plan": {"tasks": []},
+                "allow_apify_runs": True,
+            },
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert captured["kwargs"]["allow_apify_runs"] is True
+
+
+def test_discovery_execution_accepts_saved_execution_state(monkeypatch):
+    from scripts import jobquest_cli
+
+    captured = {}
+
+    def fake_execute_discovery(plan, **kwargs):
+        captured["plan"] = plan
+        return {"jobs": [], "job_count": 0}
+
+    monkeypatch.setattr(
+        jobquest_cli.discovery,
+        "execute_discovery",
+        fake_execute_discovery,
+    )
+
+    execution_state = {
+        "tasks": [
+            {
+                "task_id": "naukri-1",
+                "source_id": "naukri",
+                "status": "running",
+                "metadata": {
+                    "run_id": "run-123",
+                    "dataset_id": "dataset-123",
+                },
+            }
+        ]
+    }
+
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {"execution_state": execution_state},
+        )
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert captured["plan"] == {
+        "tasks": execution_state["tasks"]
+    }
+
+
+def test_discovery_execution_rejects_invalid_apify_flag():
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {
+                "plan": {"tasks": []},
+                "allow_apify_runs": "true",
+            },
+        )
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_discovery_execution_requires_plan_or_execution_state():
+    response, exit_code = handle_request(
+        make_request(
+            "discovery.execute",
+            {},
+        )
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"

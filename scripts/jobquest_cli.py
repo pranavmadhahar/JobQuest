@@ -6,12 +6,15 @@ Reads one JSON request from stdin and writes one JSON response to stdout.
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 try:
     from . import adaptive_search_planner as planner
+    from . import discovery_orchestrator as discovery
 except ImportError:
     import adaptive_search_planner as planner
+    from scripts import discovery_orchestrator as discovery
 
 
 CLI_VERSION = 1
@@ -24,6 +27,7 @@ EXIT_INTERNAL_ERROR = 5
 SUPPORTED_OPERATIONS = {
     "planner.initial",
     "planner.expand",
+    "discovery.execute",
 }
 
 
@@ -120,44 +124,81 @@ def handle_request(request: dict) -> tuple[dict, int]:
             EXIT_INVALID_REQUEST,
         )
 
-    config = payload.get("config")
-
-    if not isinstance(config, dict):
-        return (
-            error_response(
-                "INVALID_REQUEST",
-                "payload.config must be a JSON object",
-                request_id,
-            ),
-            EXIT_INVALID_REQUEST,
-        )
-
     try:
-        known_tasks = planner._load_execution_state({
-            "execution_state": payload.get(
-                "execution_state",
-                {"tasks": []},
-            )
-        })
+        if operation in {"planner.initial", "planner.expand"}:
+            config = payload.get("config")
 
-        if operation == "planner.initial":
-            result = planner.build_initial_plan(
-                config,
-                known_tasks=known_tasks,
-            )
-
-        else:
-            observations = payload.get("observations", [])
-
-            if not isinstance(observations, list):
+            if not isinstance(config, dict):
                 raise ValueError(
-                    "payload.observations must be a list"
+                    "payload.config must be an object"
                 )
 
-            result = planner.build_expansion_plan(
-                config,
-                observations,
-                known_tasks=known_tasks,
+            known_tasks = planner._load_execution_state({
+                "execution_state": payload.get(
+                    "execution_state",
+                    {"tasks": []},
+                )
+            })
+
+            if operation == "planner.initial":
+                result = planner.build_initial_plan(
+                    config,
+                    known_tasks=known_tasks,
+                )
+
+            else:
+                observations = payload.get("observations", [])
+
+                if not isinstance(observations, list):
+                    raise ValueError(
+                        "payload.observations must be a list"
+                    )
+
+                result = planner.build_expansion_plan(
+                    config,
+                    observations,
+                    known_tasks=known_tasks,
+                )
+
+        else:
+            plan = payload.get("plan")
+
+            if plan is None and "execution_state" in payload:
+                execution_state = payload["execution_state"]
+
+                if not isinstance(execution_state, dict):
+                    raise ValueError(
+                        "payload.execution_state must be an object"
+                    )
+
+                plan = {
+                    "tasks": execution_state.get("tasks")
+                }
+
+            if not isinstance(plan, dict):
+                raise ValueError(
+                    "payload.plan must be an object"
+                )
+
+            allow_apify_runs = payload.get(
+                "allow_apify_runs",
+                False,
+            )
+
+            if not isinstance(allow_apify_runs, bool):
+                raise ValueError(
+                    "payload.allow_apify_runs must be a boolean"
+                )
+
+            api_keys = {
+                "jooble": os.environ.get("JOOBLE_API_KEY"),
+                "apify": os.environ.get("APIFY_API_TOKEN"),
+            }
+
+            result = discovery.execute_discovery(
+                plan,
+                allow_apify_runs=allow_apify_runs,
+                api_keys=api_keys,
             )
 
         return (
