@@ -1,0 +1,1647 @@
+"""JobQuest pipeline controller for the frozen V1 design.
+
+This module performs discovery-to-ranking orchestration using persistent
+repositories and injected deterministic handlers. It makes no network, database,
+Sheets, Gmail, provider, or LLM calls. The default operational persistence mode
+is PostgreSQL; JSON is the explicit offline/test mode selected by
+``JOBQUEST_PERSISTENCE=json``. Missing PostgreSQL configuration raises instead
+of falling back to JSON or in-memory storage. Real adapters can be supplied
+behind the same narrow interfaces.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from .evaluation import (
+    EvaluationError,
+    build_evaluation_record,
+    compute_rankings,
+    derive_recommendation,
+    matrix_lookup,
+)
+from .gmail import (
+    GmailValidationError,
+    build_gmail_report,
+    dry_run_gmail_report,
+    load_gmail_state,
+    send_gmail_report,
+    validate_gmail_report,
+)
+from .jobquest_db import (
+    DatabaseError,
+    close,
+    connect,
+    load_database_settings,
+)
+from .llm_calls import (
+    JsonLLMCallLedger,
+    LLMCallError,
+    LLMCallLedger,
+    LLMCallUncertain,
+    UNCERTAIN_STATUSES,
+)
+from .normalization import normalize_raw_listing
+from .opportunity_repository import (
+    InMemoryOpportunityRepository,
+    JsonOpportunityRepository,
+    PostgresOpportunityRepository,
+)
+from .reporting import (
+    ChecklistInputs,
+    build_run_row_v2,
+    build_tracker_row_v2,
+    derive_counts,
+    derive_run_status,
+    run_checklist,
+)
+from .run_checkpoint import (
+    JsonRunCheckpointRepository,
+    PostgresRunCheckpointRepository,
+    checkpoint_payload,
+)
+from .postgres_ledger import PostgresLLMCallLedger
+from .screening import (
+    InMemoryScreeningRepository,
+    L1Result,
+    L2Result,
+    ScreeningError,
+    derive_final_decision,
+    evaluate_l1,
+    load_l1_rules,
+    validate_l2_payload,
+)
+from .verification import (
+    URLAttempt,
+    URLVerification,
+    build_url_verification,
+    research_triggers,
+    verification_required,
+)
+
+
+LLMHandler = Callable[..., Mapping[str, Any]]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+class HandlerConfigurationError(ValueError):
+    """Raised when an operational run lacks approved evaluation handlers."""
+
+
+@dataclass
+class PipelineDependencies:
+    l2_handler: LLMHandler | None = None
+    l2_correction_handler: Callable[..., Mapping[str, Any]] | None = None
+    allow_l2_correction: bool = True
+    evaluation_handler: LLMHandler | None = None
+    verification_attempts: Mapping[str, Sequence[URLAttempt | Mapping[str, Any]]] = field(
+        default_factory=dict
+    )
+    default_verification_attempts: Sequence[URLAttempt | Mapping[str, Any]] = field(
+        default_factory=tuple
+    )
+    research: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    default_research: Mapping[str, Any] | None = None
+    optional_verification_opportunities: set[str] = field(default_factory=set)
+    research_adapter: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+    verification_adapter: Callable[
+        [Mapping[str, Any]],
+        Sequence[URLAttempt | Mapping[str, Any]],
+    ] | None = None
+    ledger: LLMCallLedger | None = None
+    gmail_state_path: str | None = None
+    gmail_sender: Any | None = None
+    gmail_run_number: int = 0
+    gmail_dry_run: bool = False
+    opportunity_repository: Any | None = None
+    run_repository: Any | None = None
+    run_checkpoint_repository: Any | None = None
+    sheets_writer: Any | None = None
+    run_history_writer: Any | None = None
+    gmail_read_back: Any | None = None
+    connection: Any | None = None
+    owns_connection: bool = False
+
+
+@dataclass
+class PipelineResult:
+    run_id: str
+    status: str
+    stages: dict[str, str]
+    coverage: dict[str, Any]
+    screening_counts: dict[str, int]
+    recommendation_counts: dict[str, int]
+    counts: dict[str, Any]
+    evaluations: list[dict[str, Any]]
+    decisions: list[dict[str, Any]]
+    ranking: list[dict[str, Any]]
+    tracker_rows: list[list[Any]]
+    run_row: list[Any]
+    checklist: list[dict[str, Any]]
+    checklist_failures: list[str]
+    gmail_status: str = "Disabled"
+    errors: list[str] = field(default_factory=list)
+    generated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "status": self.status,
+            "stages": self.stages,
+            "coverage": self.coverage,
+            "screening_counts": self.screening_counts,
+            "recommendation_counts": self.recommendation_counts,
+            "counts": self.counts,
+            "evaluations": self.evaluations,
+            "decisions": self.decisions,
+            "ranking": self.ranking,
+            "tracker_rows": self.tracker_rows,
+            "run_row": self.run_row,
+            "checklist": self.checklist,
+            "checklist_failures": self.checklist_failures,
+            "gmail_status": self.gmail_status,
+            "errors": self.errors,
+            "generated_at": self.generated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "PipelineResult":
+        """Reconstruct a result from a persisted checkpoint payload."""
+
+        return cls(
+            run_id=str(data["run_id"]),
+            status=str(data["status"]),
+            stages=dict(data.get("stages") or {}),
+            coverage=dict(data.get("coverage") or {}),
+            screening_counts=dict(data.get("screening_counts") or {}),
+            recommendation_counts=dict(data.get("recommendation_counts") or {}),
+            counts=dict(data.get("counts") or {}),
+            evaluations=[dict(item) for item in data.get("evaluations") or []],
+            decisions=[dict(item) for item in data.get("decisions") or []],
+            ranking=[dict(item) for item in data.get("ranking") or []],
+            tracker_rows=[list(row) for row in data.get("tracker_rows") or []],
+            run_row=list(data.get("run_row") or []),
+            checklist=[dict(item) for item in data.get("checklist") or []],
+            checklist_failures=list(data.get("checklist_failures") or []),
+            gmail_status=str(data.get("gmail_status") or "Disabled"),
+            errors=list(data.get("errors") or []),
+            generated_at=str(data.get("generated_at") or ""),
+        )
+
+
+class InMemoryRunRepository:
+    """Minimal run-level idempotency store for offline pipeline use."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, PipelineResult] = {}
+
+    def get(self, run_id: str) -> PipelineResult | None:
+        return self.runs.get(run_id)
+
+    def put(self, result: PipelineResult) -> None:
+        self.runs[result.run_id] = result
+
+
+def _default_l2_handler(
+    opportunity: Mapping[str, Any],
+    l1: L1Result,
+) -> Mapping[str, Any]:
+    if opportunity.get("l2_outcome"):
+        return {
+            "outcome": str(opportunity["l2_outcome"]),
+            "exclusion_rule_id": opportunity.get("l2_exclusion_rule_id", ""),
+            "exclusion_reason_codes": opportunity.get("l2_reason_codes", []),
+            "evidence": opportunity.get("l2_evidence") or {"basis": "offline_fixture"},
+        }
+    return {
+        "outcome": "RETAIN",
+        "evidence": {"basis": "offline_default_retain"},
+    }
+
+
+def _default_evaluation_handler(
+    opportunity: Mapping[str, Any],
+    *,
+    stage: str,
+    prior: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any]:
+    embedded = opportunity.get("evaluation")
+    if isinstance(embedded, Mapping):
+        return dict(embedded)
+
+    technical = str(opportunity.get("technical_alignment") or "Insufficient Evidence")
+    experience = str(
+        opportunity.get("experience_eligibility")
+        or "Insufficient Evidence"
+    )
+    overall = matrix_lookup(technical, experience)
+    if stage == "PRELIMINARY":
+        recommendation = "Not Established"
+    else:
+        recommendation = derive_recommendation(overall)
+
+    return {
+        "technical_alignment": technical,
+        "experience_eligibility": experience,
+        "overall_suitability": overall,
+        "recommendation": recommendation,
+        "confidence": str(opportunity.get("confidence") or "Medium"),
+        "experience_flexibility": str(
+            opportunity.get("experience_flexibility") or "Not Established"
+        ),
+        "employer_attribution": str(
+            opportunity.get("employer_attribution") or "Unknown"
+        ),
+        "mandatory_barrier": bool(opportunity.get("mandatory_barrier", False)),
+        "barrier_evidence": opportunity.get("barrier_evidence") or {},
+        "barrier_confidence": str(opportunity.get("barrier_confidence") or ""),
+        "reason_codes": opportunity.get("reason_codes", []),
+        "evidence": {
+            "basis": "offline_fixture",
+            "stage": stage,
+            "prior_version": (prior or {}).get("version"),
+        },
+        "experience_assessment": opportunity.get("experience_assessment", ""),
+        "match_explanation": opportunity.get("match_explanation", ""),
+        "key_gaps": opportunity.get("key_gaps", ""),
+    }
+
+
+def _require_operational_handlers(
+    dependencies: PipelineDependencies,
+) -> None:
+    """Reject omitted or offline-default handlers in operational mode."""
+
+    missing = []
+    if dependencies.l2_handler is None or dependencies.l2_handler is _default_l2_handler:
+        missing.append("l2_handler")
+    if (
+        dependencies.evaluation_handler is None
+        or dependencies.evaluation_handler is _default_evaluation_handler
+    ):
+        missing.append("evaluation_handler")
+    if missing:
+        raise HandlerConfigurationError(
+            "operational pipeline execution requires approved l2_handler and "
+            "evaluation_handler; offline default handlers require "
+            "allow_offline_handlers=True"
+        )
+
+
+def _stable_hash(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _ledger_invoke(
+    ledger: LLMCallLedger | None,
+    budget: Any | None,
+    *,
+    call_id: str,
+    stage: str,
+    scope: str,
+    purpose: str,
+    input_value: Mapping[str, Any],
+    invoke: Callable[[], Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    """Run a deterministic LLM call through the ledger with idempotency.
+
+    A succeeded ledger entry is reused from its response snapshot. An
+    interrupted/in-flight entry raises LLMCallUncertain; the caller must
+    reconcile or require approval, never blind-retry.
+    """
+
+    existing = ledger.get(call_id) if ledger is not None else None
+    if existing is not None and existing.status == "SUCCEEDED":
+        if not existing.response_snapshot:
+            raise LLMCallError(f"LLM call {call_id} succeeded without a response snapshot")
+        return dict(existing.response_snapshot)
+    if existing is not None and existing.status in UNCERTAIN_STATUSES:
+        raise LLMCallUncertain(f"LLM call {call_id} is uncertain; reconcile before retry")
+
+    if ledger is not None:
+        ledger.record_intent(
+            call_id=call_id,
+            stage=stage,
+            scope=scope,
+            purpose=purpose,
+            prompt_hash=_stable_hash({"stage": stage, "scope": scope}),
+            input_hash=_stable_hash(input_value),
+            idempotency_key=call_id,
+        )
+        ledger.mark_in_flight(call_id)
+
+    if budget is not None:
+        budget.reserve()
+
+    try:
+        payload = invoke()
+    except Exception as exc:
+        if ledger is not None:
+            try:
+                ledger.mark_failed(
+                    call_id,
+                    error_category=type(exc).__name__,
+                    error_message=str(exc),
+                )
+            except Exception:
+                pass
+        if budget is not None:
+            budget.release()
+        raise
+
+    if ledger is not None:
+        cost = payload.get("cost") if isinstance(payload, Mapping) else None
+        cost_known = bool(payload.get("cost_known")) if isinstance(payload, Mapping) else False
+        ledger.mark_succeeded(
+            call_id,
+            output_hash=_stable_hash(payload),
+            cost=cost,
+            cost_known=cost_known,
+            response_snapshot=payload,
+        )
+    return payload
+
+
+def _ensure_opportunity(
+    repository: Any,
+    raw: Mapping[str, Any],
+) -> str | None:
+    """Create/link a confirmed opportunity from a linked raw listing."""
+
+    linked_id = str(raw.get("linked_opportunity_id") or "")
+    if linked_id:
+        existing = repository.get_opportunity(linked_id)
+        if existing is not None:
+            return linked_id
+
+    opportunity = {
+        "opportunity_id": raw.get("opportunity_id") or "",
+        "job_title": raw.get("job_title", ""),
+        "company": raw.get("company", ""),
+        "location": raw.get("location", ""),
+        "canonical_url": raw.get("canonical_url", ""),
+        "description": raw.get("description", ""),
+        "work_mode": raw.get("work_mode", ""),
+        "employment_type": raw.get("employment_type", ""),
+        "experience_required": raw.get("experience_required", ""),
+        "key_skills": raw.get("key_skills", []),
+        "salary": raw.get("salary", ""),
+        "first_seen_at": raw.get("first_seen_at", ""),
+        "last_seen_at": raw.get("last_seen_at", ""),
+    }
+    saved = repository.upsert_opportunity(opportunity)
+    if raw.get("canonical_url"):
+        repository.add_alias(
+            saved["opportunity_id"],
+            "canonical_url",
+            str(saved["canonical_url"]),
+            is_current=True,
+        )
+    if raw.get("source_posting_id"):
+        repository.add_alias(
+            saved["opportunity_id"],
+            "source_posting_id",
+            str(raw["source_posting_id"]),
+            is_current=True,
+        )
+    return saved["opportunity_id"]
+
+
+def _research_for(
+    opportunity_id: str,
+    research: Mapping[str, Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    return research.get(opportunity_id)
+
+
+def _verification_for(
+    opportunity_id: str,
+    verification_attempts: Mapping[str, Sequence[URLAttempt | Mapping[str, Any]]],
+) -> list[URLAttempt | Mapping[str, Any]]:
+    return list(verification_attempts.get(opportunity_id, []))
+
+
+def _attempt_gmail(
+    result: Mapping[str, Any],
+    dependencies: PipelineDependencies,
+    run_id: str,
+    run_number: int,
+    checklist_failures: Sequence[str],
+) -> str:
+    """Send a curated report only when explicitly enabled with a sender.
+
+    A configured state that is not enabled returns ``Disabled``.  An enabled
+    state without a sender, a missing run number, or a base-row report raises
+    ``Misconfigured`` so the run is Partial and the caller can fail closed.
+
+    When ``gmail_dry_run`` is true, the report is built and validated without
+    sending or writing the state; ``DryRun`` is returned when a send would be
+    allowed, ``NotRequired`` when no report is required, and ``Denied`` or
+    ``Misconfigured`` otherwise.
+    """
+
+    if dependencies.gmail_dry_run:
+        if not dependencies.gmail_state_path or run_number <= 0:
+            return "Misconfigured"
+        if not Path(dependencies.gmail_state_path).exists():
+            return "Misconfigured"
+        try:
+            report = build_gmail_report(result, run_number=run_number)
+        except GmailValidationError:
+            return "Denied"
+        except Exception:
+            return "Misconfigured"
+        dry = dry_run_gmail_report(
+            report,
+            state_path=dependencies.gmail_state_path,
+            run_id=run_id,
+            run_number=run_number,
+            checklist_failures=checklist_failures,
+        )
+        if dry.status == "NotRequired":
+            return "NotRequired"
+        if dry.would_send:
+            return "DryRun"
+        if dry.status == "Misconfigured":
+            return "Misconfigured"
+        return "Denied"
+
+    if not dependencies.gmail_state_path:
+        return "Disabled"
+    if run_number <= 0:
+        return "Misconfigured"
+    if not Path(dependencies.gmail_state_path).exists():
+        return "Misconfigured"
+
+    state = load_gmail_state(dependencies.gmail_state_path)
+    if not state.enabled:
+        return "Disabled"
+    if dependencies.gmail_sender is None:
+        return "Misconfigured"
+
+    try:
+        report = build_gmail_report(result, run_number=run_number)
+    except GmailValidationError:
+        return "Denied"
+    except Exception:
+        return "Misconfigured"
+
+    send = send_gmail_report(
+        report,
+        state_path=dependencies.gmail_state_path,
+        run_id=run_id,
+        run_number=run_number,
+        sender=dependencies.gmail_sender,
+        checklist_failures=checklist_failures,
+        read_back=dependencies.gmail_read_back,
+    )
+    if send.status in {"Sent", "Reconciled"}:
+        return "Sent"
+    if send.status == "NotRequired":
+        return "NotRequired"
+    if send.status == "Uncertain":
+        return "Uncertain"
+    if send.status == "Misconfigured":
+        return "Misconfigured"
+    return "Denied"
+
+
+def _sheets_recovery_status(
+    writer: Any | None,
+    run_id: str,
+    result: Mapping[str, Any],
+) -> str:
+    if writer is None:
+        return "Skipped"
+    try:
+        reader = getattr(writer, "read", None)
+        if callable(reader) and reader(run_id) is not None:
+            return "existing"
+        writer_method = getattr(writer, "write", None)
+        if not callable(writer_method):
+            return "Skipped"
+        outcome = str(writer_method(run_id, result)).lower()
+        if outcome in {"written", "success", "ok"}:
+            return "written"
+        if outcome in {"duplicate", "existing", "reconciled"}:
+            return "existing"
+        return "uncertain"
+    except Exception:
+        return "uncertain"
+
+
+def _run_history_recovery_status(
+    writer: Any | None,
+    run_id: str,
+    run_row: Sequence[Any],
+) -> str:
+    if writer is None:
+        return "Skipped"
+    try:
+        reader = getattr(writer, "get", None)
+        if callable(reader) and reader(run_id) is not None:
+            return "existing"
+        appender = getattr(writer, "append", None)
+        if not callable(appender):
+            return "Skipped"
+        outcome = str(appender(run_id, list(run_row))).lower()
+        if outcome in {"appended", "written", "success", "ok"}:
+            return "appended"
+        if outcome in {"duplicate", "existing", "reconciled"}:
+            return "existing"
+        return "uncertain"
+    except Exception:
+        return "uncertain"
+
+
+class PersistenceConfigurationError(DatabaseError):
+    """Raised when the requested persistence mode cannot be honored safely."""
+
+
+def _persistence_mode() -> str:
+    mode = os.environ.get("JOBQUEST_PERSISTENCE", "postgres").strip().lower()
+    if mode not in {"postgres", "json"}:
+        raise PersistenceConfigurationError(
+            "JOBQUEST_PERSISTENCE must be 'postgres' or 'json'; "
+            "an operational run must not silently choose another backend"
+        )
+    return mode
+
+
+def _offline_data_dir() -> Path:
+    """Return the stable offline JSON directory.
+
+    ``$JOBQUEST_DATA_DIR`` overrides the default project-local ``.jobquest``
+    directory. Relative values are resolved against the project root, not the
+    caller's current working directory.
+    """
+
+    configured = os.environ.get("JOBQUEST_DATA_DIR")
+    if not configured:
+        return PROJECT_ROOT / ".jobquest"
+    path = Path(configured).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
+
+
+def _default_pipeline_dependencies() -> PipelineDependencies:
+    """Build the persistent dependencies for normal execution.
+
+    The default operational mode is PostgreSQL. JSON is selected only by the
+    explicit ``JOBQUEST_PERSISTENCE=json`` setting, which is the offline/test
+    mode. Missing PostgreSQL configuration raises rather than falling back to
+    JSON or an in-memory repository.
+    """
+
+    mode = _persistence_mode()
+    if mode == "json":
+        data_dir = _offline_data_dir()
+        return PipelineDependencies(
+            opportunity_repository=JsonOpportunityRepository(
+                data_dir / "opportunities.json"
+            ),
+            run_checkpoint_repository=JsonRunCheckpointRepository(
+                data_dir / "checkpoint.json"
+            ),
+            ledger=JsonLLMCallLedger(data_dir / "ledger.json"),
+        )
+
+    settings = load_database_settings()
+    connection = connect(settings)
+    try:
+        return PipelineDependencies(
+            opportunity_repository=PostgresOpportunityRepository(connection),
+            run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+            ledger=PostgresLLMCallLedger(connection),
+            connection=connection,
+            owns_connection=True,
+        )
+    except Exception:
+        close(connection)
+        raise
+
+
+def _validate_operational_dependencies(dependencies: PipelineDependencies) -> None:
+    """Reject explicit JSON/in-memory dependencies in PostgreSQL mode.
+
+    This is a guard at the execution boundary, not a runtime substitution. A
+    caller that wants JSON must set ``JOBQUEST_PERSISTENCE=json`` explicitly.
+    """
+
+    if _persistence_mode() != "postgres":
+        return
+    if not isinstance(
+        dependencies.opportunity_repository, PostgresOpportunityRepository
+    ):
+        raise PersistenceConfigurationError(
+            "JOBQUEST_PERSISTENCE=postgres requires a PostgresOpportunityRepository; "
+            "refusing to silently use JSON or in-memory persistence"
+        )
+    if not isinstance(
+        dependencies.run_checkpoint_repository, PostgresRunCheckpointRepository
+    ):
+        raise PersistenceConfigurationError(
+            "JOBQUEST_PERSISTENCE=postgres requires a "
+            "PostgresRunCheckpointRepository; refusing to silently use JSON "
+            "or in-memory checkpoints"
+        )
+    if not isinstance(dependencies.ledger, PostgresLLMCallLedger):
+        raise PersistenceConfigurationError(
+            "JOBQUEST_PERSISTENCE=postgres requires a PostgresLLMCallLedger; "
+            "refusing to silently use JSON or in-memory ledger persistence"
+        )
+
+
+def run_pipeline(
+    *,
+    run_id: str,
+    raw_listings: Sequence[Mapping[str, Any]],
+    candidate: Mapping[str, Any],
+    preferences: Mapping[str, Any],
+    manifest: str | Path,
+    l1_rules: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None = None,
+    dependencies: PipelineDependencies | None = None,
+    l2_handler: LLMHandler | None = None,
+    evaluation_handler: LLMHandler | None = None,
+    candidate_id: str = "candidate",
+    policy_id: str = "policy",
+    allow_offline_handlers: bool = False,
+) -> PipelineResult:
+    """Run the operational pipeline with validated persistence dependencies.
+
+    Operational mode requires approved L2 and evaluation handlers. Passing
+    ``allow_offline_handlers=True`` explicitly permits the existing offline
+    fixture handlers for tests or explicitly offline operation.
+    """
+
+    active = dependencies or _default_pipeline_dependencies()
+    _validate_operational_dependencies(active)
+    try:
+        return _run_pipeline_impl(
+            run_id=run_id,
+            raw_listings=raw_listings,
+            candidate=candidate,
+            preferences=preferences,
+            manifest=manifest,
+            l1_rules=l1_rules,
+            dependencies=active,
+            l2_handler=l2_handler,
+            evaluation_handler=evaluation_handler,
+            candidate_id=candidate_id,
+            policy_id=policy_id,
+            allow_offline_handlers=allow_offline_handlers,
+        )
+    finally:
+        if getattr(active, "owns_connection", False):
+            close(active.connection)
+
+
+def _run_pipeline_impl(
+    *,
+    run_id: str,
+    raw_listings: Sequence[Mapping[str, Any]],
+    candidate: Mapping[str, Any],
+    preferences: Mapping[str, Any],
+    manifest: str | Path,
+    l1_rules: Sequence[Mapping[str, Any]] | Mapping[str, Any] | None = None,
+    dependencies: PipelineDependencies,
+    l2_handler: LLMHandler | None = None,
+    evaluation_handler: LLMHandler | None = None,
+    candidate_id: str = "candidate",
+    policy_id: str = "policy",
+    allow_offline_handlers: bool = False,
+) -> PipelineResult:
+    """Run the frozen pipeline and return counts/status/checklist."""
+
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("run_id is required")
+    if not raw_listings:
+        raise ValueError("raw_listings must contain at least one listing")
+
+    if l2_handler is not None:
+        dependencies.l2_handler = l2_handler
+    if evaluation_handler is not None:
+        dependencies.evaluation_handler = evaluation_handler
+    if not allow_offline_handlers:
+        _require_operational_handlers(dependencies)
+    if (
+        dependencies.run_repository is not None
+        and getattr(dependencies.run_repository, "get", None) is not None
+    ):
+        existing = dependencies.run_repository.get(run_id)
+        if existing is not None and getattr(existing, "status", None) == "Completed":
+            return existing
+
+    checkpoint_repository = getattr(dependencies, "run_checkpoint_repository", None)
+    checkpoint = (
+        checkpoint_repository.get(run_id)
+        if checkpoint_repository is not None
+        and getattr(checkpoint_repository, "get", None) is not None
+        else None
+    )
+    if checkpoint is not None and checkpoint.get("status") == "Completed":
+        result = PipelineResult.from_dict(checkpoint["result"])
+        if (
+            dependencies.run_repository is not None
+            and hasattr(dependencies.run_repository, "put")
+        ):
+            dependencies.run_repository.put(result)
+        return result
+
+    repository = dependencies.opportunity_repository or InMemoryOpportunityRepository()
+    screening = InMemoryScreeningRepository()
+    ledger = dependencies.ledger or LLMCallLedger()
+
+    rules = load_l1_rules(
+        {"l1_rules": list(l1_rules)} if l1_rules is not None else None
+    )
+
+    stages = {
+        "discovery": "pending",
+        "identity": "pending",
+        "l1": "pending",
+        "l2": "pending",
+        "preliminary": "pending",
+        "research_verification": "pending",
+        "final": "pending",
+        "ranking": "pending",
+        "reporting": "pending",
+    }
+    errors: list[str] = []
+
+    saved_raw: list[dict[str, Any]] = []
+    invalid_raw_listings: list[str] = []
+    for index, raw in enumerate(raw_listings):
+        if not isinstance(raw, Mapping):
+            errors.append(f"raw listing {index} is not an object")
+            invalid_raw_listings.append(f"raw_listing_{index}")
+            continue
+        normalized = normalize_raw_listing(
+            raw,
+            source_id=raw.get("source_id") or raw.get("source"),
+            source_job_id=raw.get("source_job_id") or raw.get("source_posting_id"),
+            retrieved_at=raw.get("retrieved_at") or raw.get("first_seen_at"),
+        )
+        saved = repository.upsert_raw_listing(normalized)
+        saved_raw.append(saved)
+
+    # Create one conservative opportunity per raw identity key before resolving
+    # the batch. Canonical URL and source posting ID are reliable; content hash
+    # is the fallback only when neither is available. This prevents speculative
+    # merges of same title/company/location listings with different content.
+    opportunity_by_key: dict[str, str] = {}
+    for raw in saved_raw:
+        if raw.get("canonical_url"):
+            key = "url:" + str(raw.get("canonical_url") or "").casefold()
+        elif raw.get("source_posting_id"):
+            key = "posting:" + str(raw.get("source_posting_id") or "").casefold()
+        else:
+            key = "content:" + str(raw.get("content_hash") or "")
+        linked_id = str(raw.get("linked_opportunity_id") or "")
+        if linked_id:
+            # A retry of an already-persisted raw listing must reuse the
+            # existing opportunity instead of creating a speculative duplicate.
+            opportunity_by_key[key] = linked_id
+            continue
+        if key in opportunity_by_key:
+            continue
+        opportunity = {
+            "opportunity_id": "",
+            "job_title": raw.get("job_title", ""),
+            "company": raw.get("company", ""),
+            "location": raw.get("location", ""),
+            "canonical_url": raw.get("canonical_url", ""),
+            "description": raw.get("description", ""),
+            "work_mode": raw.get("work_mode", ""),
+            "employment_type": raw.get("employment_type", ""),
+            "experience_required": raw.get("experience_required", ""),
+            "key_skills": raw.get("key_skills", []),
+            "salary": raw.get("salary", ""),
+            "technical_alignment": raw.get("technical_alignment", ""),
+            "experience_eligibility": raw.get("experience_eligibility", ""),
+            "experience_flexibility": raw.get("experience_flexibility", ""),
+            "employer_attribution": raw.get("employer_attribution", ""),
+            "confidence": raw.get("confidence", ""),
+            "l2_outcome": raw.get("l2_outcome", ""),
+            "l2_exclusion_rule_id": raw.get("l2_exclusion_rule_id", ""),
+            "l2_reason_codes": raw.get("l2_reason_codes", []),
+            "l2_evidence": raw.get("l2_evidence"),
+            "first_seen_at": raw.get("first_seen_at", ""),
+            "last_seen_at": raw.get("last_seen_at", ""),
+        }
+        saved_opportunity = repository.upsert_opportunity(opportunity)
+        opportunity_by_key[key] = saved_opportunity["opportunity_id"]
+        raw["linked_opportunity_id"] = saved_opportunity["opportunity_id"]
+        raw["identity_status"] = "linked"
+        if raw.get("canonical_url"):
+            repository.add_alias(
+                saved_opportunity["opportunity_id"],
+                "canonical_url",
+                str(saved_opportunity["canonical_url"]),
+                is_current=True,
+            )
+        if raw.get("source_posting_id"):
+            repository.add_alias(
+                saved_opportunity["opportunity_id"],
+                "source_posting_id",
+                str(raw["source_posting_id"]),
+                is_current=True,
+            )
+
+    stages["discovery"] = "completed"
+
+    # Identity resolution and opportunity creation.
+    for raw in saved_raw:
+        decision = repository.resolve_raw_listing(raw["raw_listing_id"])
+        raw["identity_status"] = decision.status
+        if decision.status == "linked":
+            opportunity_id = _ensure_opportunity(repository, raw)
+            if opportunity_id:
+                raw["linked_opportunity_id"] = opportunity_id
+                raw["identity_status"] = "linked"
+    stages["identity"] = "completed"
+
+    opportunities = repository.list_opportunities()
+    evaluations: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    tracker_rows: list[list[Any]] = []
+    missing_l1: list[str] = []
+    missing_l2: list[str] = []
+    missing_decisions: list[str] = []
+    retain_missing_final: list[str] = []
+    preliminary_pending: list[str] = []
+    l1_not_evaluated_count = 0
+    hard_excluded_count = 0
+    mandatory_pending = False
+    mandatory_failed = False
+    opportunity_states: dict[str, dict[str, Any]] = {}
+    coverage: dict[str, Any] = {}
+
+    if checkpoint is not None and checkpoint.get("status") == "Partial":
+        stages.update(checkpoint.get("stages") or {})
+        evaluations.extend(checkpoint.get("evaluations") or [])
+        decisions.extend(checkpoint.get("decisions") or [])
+        tracker_rows.extend(checkpoint.get("tracker_rows") or [])
+        opportunity_states = {
+            key: dict(value)
+            for key, value in (checkpoint.get("opportunity_states") or {}).items()
+        }
+        restored_coverage = dict(checkpoint.get("coverage") or {})
+        preliminary_pending = list(
+            dict.fromkeys(
+                restored_coverage.get("preliminary_missing_evaluation") or []
+            )
+        )
+        invalid_raw_listings = list(
+            dict.fromkeys(
+                [
+                    *invalid_raw_listings,
+                    *list(restored_coverage.get("invalid_raw_listings") or []),
+                ]
+            )
+        )
+        missing_l1 = list(restored_coverage.get("missing_l1") or [])
+        missing_l2 = list(restored_coverage.get("missing_l2_for_passed") or [])
+        missing_decisions = list(restored_coverage.get("missing_decisions") or [])
+        retain_missing_final = list(
+            restored_coverage.get("retain_missing_final_evaluation") or []
+        )
+        l1_not_evaluated_count = int(
+            restored_coverage.get("l1_not_evaluated_count") or 0
+        )
+        hard_excluded_count = int(restored_coverage.get("hard_excluded_count") or 0)
+        mandatory_pending = bool(
+            restored_coverage.get("mandatory_work_pending")
+        )
+        mandatory_failed = bool(restored_coverage.get("mandatory_work_failed"))
+
+    def save_checkpoint(status: str, result: Mapping[str, Any] | None = None) -> None:
+        if checkpoint_repository is None:
+            return
+        payload = checkpoint_payload(
+            run_id=run_id,
+            status=status,
+            stages=stages,
+            evaluations=evaluations,
+            decisions=decisions,
+            tracker_rows=tracker_rows,
+            opportunity_states=opportunity_states,
+            result=result,
+        )
+        payload["coverage"] = coverage
+        if hasattr(checkpoint_repository, "put"):
+            checkpoint_repository.put(
+                run_id,
+                payload,
+                candidate_id=candidate_id,
+                policy_id=policy_id,
+            )
+
+    for opportunity in opportunities:
+        opportunity_id = opportunity["opportunity_id"]
+
+        prior_state = opportunity_states.get(opportunity_id) or {}
+        if prior_state.get("decision") in {"EXCLUDE", "DEFER", "NOT_EVALUATED"}:
+            continue
+        if prior_state.get("finalized") is True:
+            continue
+
+        l1 = evaluate_l1(
+            opportunity,
+            rules,
+            candidate_id=candidate_id,
+            policy_id=policy_id,
+        )
+        screening.record_l1(l1)
+        if l1.result == "NOT_EVALUATED":
+            missing_l1.append(opportunity_id)
+            l1_not_evaluated_count += 1
+        elif l1.result == "HARD_EXCLUDED":
+            hard_excluded_count += 1
+
+        l2: L2Result | None = None
+        if l1.result == "PASSED":
+            l2_call_id = f"l2:{opportunity_id}:{policy_id}"
+            correction_call_id = f"{l2_call_id}:correction:1"
+
+            def run_l2_correction(reason: str) -> L2Result:
+                if (
+                    not dependencies.allow_l2_correction
+                    or dependencies.l2_correction_handler is None
+                ):
+                    raise ScreeningError(
+                        "L2 correction is not permitted for this call"
+                    )
+                existing_correction = (
+                    ledger.get(correction_call_id) if ledger is not None else None
+                )
+                if (
+                    existing_correction is not None
+                    and existing_correction.status == "INVALID_OUTPUT"
+                ):
+                    raise ScreeningError(
+                        "L2 correction already attempted and was invalid"
+                    )
+
+                def invoke_correction() -> Mapping[str, Any]:
+                    assert dependencies.l2_correction_handler is not None
+                    return dependencies.l2_correction_handler(
+                        opportunity, l1, reason
+                    )
+
+                try:
+                    payload = _ledger_invoke(
+                        ledger,
+                        None,
+                        call_id=correction_call_id,
+                        stage="L2_CORRECTION",
+                        scope=run_id,
+                        purpose="contextual_screening_correction",
+                        input_value={
+                            "opportunity": opportunity,
+                            "l1": l1.to_dict(),
+                            "correction_reason": reason,
+                        },
+                        invoke=invoke_correction,
+                    )
+                    return validate_l2_payload(payload, l1)
+                except (ScreeningError, EvaluationError) as correction_exc:
+                    if ledger is not None:
+                        correction_call = ledger.get(correction_call_id)
+                        if (
+                            correction_call is not None
+                            and correction_call.status == "SUCCEEDED"
+                        ):
+                            ledger.mark_invalid_output(
+                                correction_call_id,
+                                reason=str(correction_exc),
+                            )
+                    raise
+
+            try:
+                existing_l2 = (
+                    ledger.get(l2_call_id) if ledger is not None else None
+                )
+                if (
+                    existing_l2 is not None
+                    and existing_l2.status == "INVALID_OUTPUT"
+                ):
+                    l2 = run_l2_correction(
+                        existing_l2.error_message
+                        or "invalid L2 output"
+                    )
+                    screening.record_l2(l2)
+                else:
+                    def invoke_l2() -> Mapping[str, Any]:
+                        if dependencies.l2_handler is not None:
+                            return dependencies.l2_handler(opportunity, l1)
+                        if allow_offline_handlers:
+                            return _default_l2_handler(opportunity, l1)
+                        raise HandlerConfigurationError(
+                            "operational pipeline execution requires an L2 handler"
+                        )
+
+                    payload = _ledger_invoke(
+                        ledger,
+                        None,
+                        call_id=l2_call_id,
+                        stage="L2",
+                        scope=run_id,
+                        purpose="contextual_screening",
+                        input_value={
+                            "opportunity": opportunity,
+                            "l1": l1.to_dict(),
+                        },
+                        invoke=invoke_l2,
+                    )
+                    l2 = validate_l2_payload(payload, l1)
+                    screening.record_l2(l2)
+            except (ScreeningError, EvaluationError) as exc:
+                # Invalid/failed L2 is Not Evaluated, never a completed
+                # Defer/Retain and never a silent success.
+                l2 = None
+                if ledger is not None:
+                    l2_call = ledger.get(l2_call_id)
+                    if (
+                        l2_call is not None
+                        and l2_call.status == "SUCCEEDED"
+                    ):
+                        ledger.mark_invalid_output(
+                            l2_call_id, reason=str(exc)
+                        )
+                try:
+                    l2 = run_l2_correction(str(exc))
+                    screening.record_l2(l2)
+                except (ScreeningError, EvaluationError):
+                    l2 = None
+                if l2 is None:
+                    screening.record_l1(
+                        L1Result(
+                            opportunity_id=opportunity_id,
+                            candidate_id=candidate_id,
+                            policy_id=policy_id,
+                            result="NOT_EVALUATED",
+                            processing_reason=f"L2_INVALID_OR_FAILED: {exc}",
+                            evidence={"basis": "l2_error"},
+                        )
+                    )
+                    missing_l1.append(opportunity_id)
+                    l1_not_evaluated_count += 1
+            except LLMCallUncertain as exc:
+                errors.append(f"{opportunity_id} L2 uncertain: {exc}")
+                l2 = None
+                screening.record_l1(
+                    L1Result(
+                        opportunity_id=opportunity_id,
+                        candidate_id=candidate_id,
+                        policy_id=policy_id,
+                        result="NOT_EVALUATED",
+                        processing_reason=f"L2_UNCERTAIN: {exc}",
+                        evidence={"basis": "llm_uncertain"},
+                    )
+                )
+                missing_l1.append(opportunity_id)
+                l1_not_evaluated_count += 1
+                mandatory_pending = True
+
+        if l1.result == "PASSED" and l2 is None:
+            if opportunity_id not in missing_l2:
+                missing_l2.append(opportunity_id)
+
+        decision = derive_final_decision(
+            l1,
+            l2,
+            l1_id=f"l1_{opportunity_id}",
+            l2_id=f"l2_{opportunity_id}" if l2 else "",
+        )
+        screening.record_decision(decision)
+        if not any(
+            item.get("opportunity_id") == opportunity_id for item in decisions
+        ):
+            decisions.append(decision.to_dict())
+
+        if decision.final_outcome != "RETAIN":
+            # No detailed evaluation for Exclude/Defer/Not Evaluated.
+            pass
+
+        preliminary: dict[str, Any] | None = None
+        final: dict[str, Any] | None = None
+
+        if decision.final_outcome == "RETAIN":
+            prior_preliminary = None
+            if prior_state.get("preliminary") is True:
+                prior_preliminary = next(
+                    (
+                        item
+                        for item in reversed(evaluations)
+                        if item.get("opportunity_id") == opportunity_id
+                        and item.get("stage") == "PRELIMINARY"
+                    ),
+                    None,
+                )
+            if prior_preliminary is not None:
+                preliminary = prior_preliminary
+            else:
+                try:
+                    def invoke_preliminary() -> Mapping[str, Any]:
+                        if dependencies.evaluation_handler is not None:
+                            return dependencies.evaluation_handler(
+                                opportunity,
+                                stage="PRELIMINARY",
+                                prior=None,
+                            )
+                        if allow_offline_handlers:
+                            return _default_evaluation_handler(
+                                opportunity, stage="PRELIMINARY"
+                            )
+                        raise HandlerConfigurationError(
+                            "operational pipeline execution requires an evaluation handler"
+                        )
+
+                    preliminary_payload = _ledger_invoke(
+                        ledger,
+                        None,
+                        call_id=f"eval:{opportunity_id}:PRELIMINARY:{policy_id}",
+                        stage="PRELIMINARY",
+                        scope=run_id,
+                        purpose="preliminary_evaluation",
+                        input_value={"opportunity": opportunity},
+                        invoke=invoke_preliminary,
+                    )
+                    preliminary_record = build_evaluation_record(
+                        preliminary_payload,
+                        opportunity_id=opportunity_id,
+                        candidate_id=candidate_id,
+                        policy_id=policy_id,
+                        version=1,
+                        stage="PRELIMINARY",
+                        finalization_status="NOT_REQUIRED",
+                    )
+                    preliminary = preliminary_record.to_dict()
+                    evaluations.append(preliminary)
+                except (EvaluationError, ScreeningError) as exc:
+                    errors.append(f"{opportunity_id} preliminary evaluation failed: {exc}")
+                    mandatory_pending = True
+                    if opportunity_id not in preliminary_pending:
+                        preliminary_pending.append(opportunity_id)
+                except LLMCallUncertain as exc:
+                    errors.append(f"{opportunity_id} preliminary uncertain: {exc}")
+                    mandatory_pending = True
+                    if opportunity_id not in preliminary_pending:
+                        preliminary_pending.append(opportunity_id)
+
+            triggers = research_triggers(
+                opportunity,
+                preliminary or {},
+            )
+            research_record = dependencies.research.get(
+                opportunity_id, dependencies.default_research
+            )
+            if research_record is None and dependencies.research_adapter is not None:
+                try:
+                    candidate = dependencies.research_adapter(opportunity)
+                    if not isinstance(candidate, Mapping) or not candidate:
+                        raise ValueError(
+                            "employer research adapter returned no evidence"
+                        )
+                    research_record = dict(candidate)
+                except Exception as exc:
+                    errors.append(
+                        f"{opportunity_id} employer research adapter failed: {exc}"
+                    )
+                    research_record = None
+            if research_record is None or (
+                isinstance(research_record, Mapping) and not research_record
+            ):
+                research_pending = bool(triggers)
+            else:
+                research_pending = False
+            if research_pending:
+                mandatory_pending = True
+
+            attempts = list(
+                dependencies.verification_attempts.get(
+                    opportunity_id,
+                    dependencies.default_verification_attempts,
+                )
+            )
+            verification_optional = opportunity_id in dependencies.optional_verification_opportunities
+            verification_pending = False
+            if (
+                verification_required(opportunity)
+                and not attempts
+                and dependencies.verification_adapter is not None
+            ):
+                try:
+                    adapter_attempts = list(
+                        dependencies.verification_adapter(opportunity)
+                    )
+                    if adapter_attempts:
+                        # Validate the adapter result before using it so a
+                        # malformed source cannot silently become evidence.
+                        build_url_verification(opportunity, adapter_attempts)
+                        attempts = adapter_attempts
+                    elif verification_optional:
+                        errors.append(
+                            f"{opportunity_id} optional URL verification "
+                            "adapter returned no attempts; omission recorded"
+                        )
+                    else:
+                        verification_pending = True
+                        mandatory_pending = True
+                except Exception as exc:
+                    prefix = (
+                        "optional URL verification adapter failed"
+                        if verification_optional
+                        else "URL verification adapter failed"
+                    )
+                    errors.append(f"{opportunity_id} {prefix}: {exc}")
+                    if verification_optional:
+                        # Optional work may remain unperformed, but only with
+                        # the omission recorded and no false success.
+                        attempts = []
+                    else:
+                        verification_pending = True
+                        mandatory_pending = True
+            elif verification_required(opportunity) and not attempts:
+                if verification_optional:
+                    # Record the omission explicitly; it does not block.
+                    pass
+                else:
+                    verification_pending = True
+                    mandatory_pending = True
+
+            verification: URLVerification | None = None
+            if research_pending or verification_pending:
+                # Keep the preliminary clearly labeled; no final is created
+                # while mandatory/triggered work is pending.
+                stages["research_verification"] = "pending"
+                retain_missing_final.append(opportunity_id)
+                stages["final"] = "pending"
+                pending_final = True
+            else:
+                pending_final = False
+                verification = build_url_verification(
+                    opportunity,
+                    attempts,
+                    omission_recorded=not bool(attempts),
+                )
+
+            if not pending_final:
+                try:
+                    def invoke_final() -> Mapping[str, Any]:
+                        if dependencies.evaluation_handler is not None:
+                            return dependencies.evaluation_handler(
+                                opportunity,
+                                stage="FINAL",
+                                prior=preliminary,
+                            )
+                        if allow_offline_handlers:
+                            return _default_evaluation_handler(
+                                opportunity,
+                                stage="FINAL",
+                                prior=preliminary,
+                            )
+                        raise HandlerConfigurationError(
+                            "operational pipeline execution requires an evaluation handler"
+                        )
+
+                    final_payload = _ledger_invoke(
+                        ledger,
+                        None,
+                        call_id=f"eval:{opportunity_id}:FINAL:{policy_id}",
+                        stage="FINAL",
+                        scope=run_id,
+                        purpose="final_evaluation",
+                        input_value={"opportunity": opportunity, "preliminary": preliminary},
+                        invoke=invoke_final,
+                    )
+                    final_record = build_evaluation_record(
+                        final_payload,
+                        opportunity_id=opportunity_id,
+                        candidate_id=candidate_id,
+                        policy_id=policy_id,
+                        version=2,
+                        stage="FINAL",
+                        finalization_status="FINALIZED",
+                        # DEFERRED: no V1 detailed-evaluation persistence path
+                        # writes this record to PostgreSQL. Replace with the
+                        # actual preliminary evaluation_id when that
+                        # repository is implemented; 1 is not a real FK.
+                        supersedes_id=1,
+                    )
+                    final = final_record.to_dict()
+                    evaluations.append(final)
+                except (EvaluationError, ScreeningError) as exc:
+                    errors.append(f"{opportunity_id} final evaluation failed: {exc}")
+                    mandatory_pending = True
+                    retain_missing_final.append(opportunity_id)
+                    stages["final"] = "pending"
+                    pending_final = True
+                except LLMCallUncertain as exc:
+                    errors.append(f"{opportunity_id} final uncertain: {exc}")
+                    mandatory_pending = True
+                    retain_missing_final.append(opportunity_id)
+                    stages["final"] = "pending"
+                    pending_final = True
+
+            # Store verification/research provenance for reporting.
+            if verification is not None:
+                opportunity["verification"] = verification.to_dict()
+            if research_record is not None:
+                opportunity["research"] = dict(research_record)
+            else:
+                opportunity["research"] = _research_for(
+                    opportunity_id, dependencies.research
+                ) or {}
+
+        # Build the Tracker row even for non-Retain outcomes so the report is
+        # complete and explicit.
+        tracker_row = build_tracker_row_v2(
+            opportunity,
+            evaluation=final
+            if final is not None
+            else (
+                preliminary
+                or next(
+                    (
+                        item
+                        for item in reversed(evaluations)
+                        if item.get("opportunity_id") == opportunity_id
+                    ),
+                    None,
+                )
+            ),
+            screening=decision.to_dict(),
+            verification=opportunity.get("verification"),
+            research=opportunity.get("research"),
+        )
+        prior_index = prior_state.get("tracker_row_index")
+        if (
+            prior_state.get("preliminary") is True
+            and isinstance(prior_index, int)
+            and 0 <= prior_index < len(tracker_rows)
+        ):
+            tracker_rows[prior_index] = tracker_row
+        else:
+            tracker_rows.append(tracker_row)
+            prior_index = len(tracker_rows) - 1
+        opportunity_states[opportunity_id] = {
+            "decision": decision.final_outcome,
+            "decision_data": decision.to_dict(),
+            "preliminary": preliminary is not None,
+            "final": final is not None,
+            "finalized": final is not None
+            and final.get("finalization_status") == "FINALIZED",
+            "verification": opportunity.get("verification") is not None,
+            "research": bool(opportunity.get("research")),
+            "tracker_row_index": prior_index,
+        }
+        if (
+            opportunity_id in retain_missing_final
+            and final is not None
+            and final.get("finalization_status") == "FINALIZED"
+        ):
+            retain_missing_final.remove(opportunity_id)
+        # A preliminary failure is mandatory even when a final evaluation later
+        # succeeds; do not let the final path clear it.
+        mandatory_pending = (
+            bool(retain_missing_final or preliminary_pending) or mandatory_failed
+        )
+        save_checkpoint("Partial")
+
+    # Recompute after the loop so a resumed run with all opportunities
+    # already finalized still reports restored mandatory work accurately.
+    mandatory_pending = (
+        bool(retain_missing_final or preliminary_pending) or mandatory_failed
+    )
+
+    stages["l1"] = "completed" if not missing_l1 else "pending"
+    stages["l2"] = "completed" if not missing_l2 else "pending"
+    stages["preliminary"] = (
+        "completed" if not preliminary_pending else "pending"
+    )
+    stages["research_verification"] = (
+        "pending" if mandatory_pending else "completed"
+    )
+    stages["final"] = "pending" if retain_missing_final else "completed"
+
+    # Ranking uses final persisted assessments only.
+    final_evaluations = [
+        item
+        for item in evaluations
+        if item.get("stage") == "FINAL"
+        and item.get("finalization_status") == "FINALIZED"
+        and item.get("is_final", True)
+    ]
+    ranking = compute_rankings(final_evaluations)
+    stages["ranking"] = "completed"
+
+    decisions = [dict(item) for item in decisions]
+    counts = derive_counts(decisions, evaluations)
+    coverage = {
+        "raw_listings": len(raw_listings),
+        "valid_raw_listings": len(saved_raw),
+        "invalid_raw_listings": list(invalid_raw_listings),
+        "confirmed_opportunities": len(opportunities),
+        "missing_l1": missing_l1,
+        "missing_l2_for_passed": missing_l2,
+        "missing_decisions": missing_decisions,
+        "l1_not_evaluated_count": l1_not_evaluated_count,
+        "hard_excluded_count": hard_excluded_count,
+        "retain_missing_final_evaluation": retain_missing_final,
+        "preliminary_missing_evaluation": list(preliminary_pending),
+        "mandatory_work_pending": mandatory_pending,
+        "mandatory_work_failed": mandatory_failed,
+        "material_unresolved_identity": (
+            bool(repository.has_material_unresolved_identity())
+            if callable(getattr(repository, "has_material_unresolved_identity", None))
+            else any(
+                raw.get("identity_status") in {"ambiguous", "unidentified"}
+                for raw in saved_raw
+            )
+        ),
+        "ambiguous_raw_listings": [
+            str(raw.get("raw_listing_id") or raw.get("canonical_url") or "")
+            for raw in saved_raw
+            if raw.get("identity_status") == "ambiguous"
+        ],
+        "unidentified_raw_listings": [
+            str(raw.get("raw_listing_id") or raw.get("canonical_url") or "")
+            for raw in saved_raw
+            if raw.get("identity_status") == "unidentified"
+        ],
+    }
+
+    checklist_inputs = ChecklistInputs(
+        confirmed_opportunity_ids=[opportunity["opportunity_id"] for opportunity in opportunities],
+        raw_counts={
+            "raw_listings": len(raw_listings),
+            "valid_raw_listings": len(saved_raw),
+            "invalid_raw_listings": len(invalid_raw_listings),
+            "linked": sum(
+                1
+                for raw in saved_raw
+                if raw.get("identity_status") == "linked"
+            ),
+            "ambiguous": sum(
+                1
+                for raw in saved_raw
+                if raw.get("identity_status") == "ambiguous"
+            ),
+            "unidentified": sum(
+                1
+                for raw in saved_raw
+                if raw.get("identity_status") == "unidentified"
+            ),
+        },
+        material_unresolved_identity=coverage["material_unresolved_identity"],
+        missing_l1=missing_l1,
+        missing_l2_for_passed=missing_l2,
+        l1_not_evaluated_count=l1_not_evaluated_count,
+        hard_excluded_count=hard_excluded_count,
+        missing_decisions=missing_decisions,
+        retain_missing_final_evaluation=retain_missing_final,
+        mandatory_work_pending=mandatory_pending,
+        mandatory_work_failed=mandatory_failed,
+        optional_omission_recorded=bool(
+            dependencies.optional_verification_opportunities
+        ),
+    )
+    checklist = run_checklist(checklist_inputs)
+    failures = [item["check_id"] for item in checklist if item["status"] != "pass"]
+    status = derive_run_status(checklist_inputs)
+    stages["reporting"] = "completed"
+
+    run_record = {
+        "run_id": run_id,
+        "run_status": status,
+        "candidate_profile_version": str(
+            candidate.get("schema_version") or "1"
+        ),
+        "sources_configured": len(raw_listings),
+        "sources_successfully_searched": len(raw_listings),
+        "sources_with_errors": 0,
+        "jobs_discovered": len(opportunities),
+        "jobs_evaluated": len(
+            [
+                item
+                for item in evaluations
+                if item.get("stage") == "FINAL"
+                and item.get("finalization_status") == "FINALIZED"
+            ]
+        ),
+        "new_opportunities": len(opportunities),
+        "previously_known_opportunities": 0,
+        "errors_and_limitations": "; ".join(errors),
+        "run_summary": (
+            f"{len(opportunities)} confirmed opportunities; "
+            f"{len(final_evaluations)} finalized evaluations; "
+            f"status {status}"
+        ),
+    }
+    def build_run_row_for(
+        run_status: str, gmail_status_value: str = "Disabled"
+    ) -> list[Any]:
+        record = dict(run_record)
+        record["run_status"] = run_status
+        record["run_summary"] = (
+            f"{len(opportunities)} confirmed opportunities; "
+            f"{len(final_evaluations)} finalized evaluations; "
+            f"status {run_status}"
+        )
+        return build_run_row_v2(
+            record,
+            counts=counts,
+            coverage_summary=(
+                f"raw={len(raw_listings)}; saved_raw={len(saved_raw)}; "
+                f"opportunities={len(opportunities)}; "
+                f"L1 missing={len(missing_l1)}; L2 missing={len(missing_l2)}; "
+                f"decisions missing={len(missing_decisions)}; "
+                f"preliminary missing={len(preliminary_pending)}; "
+                f"invalid raw={len(invalid_raw_listings)}"
+            ),
+            google_sheets_status="Not recorded",
+            gmail_status=gmail_status_value,
+            errors_and_limitations="; ".join(errors),
+            run_summary=record["run_summary"],
+        )
+
+    run_row = build_run_row_for(status)
+    generated_at = datetime.now(timezone.utc).isoformat()
+    reporting_payload = {
+        "run_id": run_id,
+        "status": status,
+        "tracker_rows": tracker_rows,
+        "checklist_failures": failures,
+        "generated_at": generated_at,
+    }
+    sheets_status = _sheets_recovery_status(
+        dependencies.sheets_writer, run_id, reporting_payload
+    )
+    run_history_status = _run_history_recovery_status(
+        dependencies.run_history_writer, run_id, run_row
+    )
+    gmail_status = "Disabled"
+    if sheets_status == "uncertain":
+        errors.append("Sheets write is uncertain; reconcile before retry")
+    if run_history_status == "uncertain":
+        errors.append("Run History append is uncertain; reconcile before retry")
+    if sheets_status == "uncertain" or run_history_status == "uncertain":
+        status = "Partial"
+        run_row = build_run_row_for(status)
+    else:
+        gmail_status = _attempt_gmail(
+            reporting_payload,
+            dependencies,
+            run_id,
+            dependencies.gmail_run_number,
+            failures,
+        )
+        if gmail_status == "Uncertain":
+            errors.append("Gmail send is uncertain; reconcile before retry")
+            status = "Partial"
+        elif gmail_status in {"Denied", "Misconfigured"}:
+            errors.append(f"Gmail report was not sent ({gmail_status})")
+            status = "Partial"
+        elif gmail_status == "DryRun":
+            errors.append("Gmail dry run: validated without sending")
+            if status == "Completed":
+                status = "DryRun"
+        run_row = build_run_row_for(status, gmail_status)
+
+    result = PipelineResult(
+        run_id=run_id,
+        status=status,
+        stages=stages,
+        coverage=coverage,
+        screening_counts=counts["screening"],
+        recommendation_counts=counts["recommendations"],
+        counts=counts,
+        evaluations=evaluations,
+        decisions=decisions,
+        ranking=ranking,
+        tracker_rows=tracker_rows,
+        run_row=run_row,
+        checklist=checklist,
+        checklist_failures=failures,
+        gmail_status=gmail_status,
+        errors=errors,
+        generated_at=generated_at,
+    )
+    save_checkpoint(status, result.to_dict())
+    if (
+        dependencies.run_repository is not None
+        and hasattr(dependencies.run_repository, "put")
+    ):
+        dependencies.run_repository.put(result)
+    return result
