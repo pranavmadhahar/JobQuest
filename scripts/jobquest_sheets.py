@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """JobQuest Google Sheets synchronization helper.
 
-This script reuses the existing Google Workspace skill's `google_api` module
-for authentication and the Sheets API client. It does not create a separate
-Google integration and does not install dependencies.
+This script uses JobQuest's own Google Workspace credential integration
+(`scripts/google_workspace.py`) for authentication and the Sheets API client.
+It does not read a token or client secret from a globally modified Hermes
+Google Workspace setup and does not create a separate authentication module.
 
 Rules enforced here:
 - Tracker has exactly 22 columns; Run History has exactly 20 columns.
@@ -36,17 +37,31 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-SKILL_SCRIPTS = (
-    Path.home()
-    / ".hermes"
-    / "skills"
-    / "productivity"
-    / "google-workspace"
-    / "scripts"
-)
-sys.path.insert(0, str(SKILL_SCRIPTS))
+try:
+    from scripts.google_workspace import build_google_service  # noqa: E402
+except ImportError:  # pragma: no cover - direct script execution
+    from google_workspace import build_google_service  # noqa: E402
 
-import google_api as ga  # noqa: E402
+try:
+    from reporting import (  # noqa: E402
+        RUN_V2_HEADERS,
+        TRACKER_V2_HEADERS,
+        build_run_row_v2,
+        build_tracker_row_v2,
+        derive_counts,
+        run_checklist,
+        ChecklistInputs,
+    )
+except ImportError:  # pragma: no cover - direct script execution
+    from scripts.reporting import (  # noqa: E402
+        RUN_V2_HEADERS,
+        TRACKER_V2_HEADERS,
+        build_run_row_v2,
+        build_tracker_row_v2,
+        derive_counts,
+        run_checklist,
+        ChecklistInputs,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SHEETS_CONFIG = REPO_ROOT / "config" / "local" / "sheets.json"
@@ -98,8 +113,41 @@ APPLICATION_VALUES = [
     "On Hold",
 ]
 
-TRACKER_DATA_RANGE = "A1:V"
-RUN_DATA_RANGE = "A1:T"
+V2_SCREENING_VALUES = ["Retain", "Exclude", "Defer", "Not Evaluated"]
+V2_TECHNICAL_VALUES = ["Strong", "Moderate", "Weak", "Insufficient Evidence"]
+V2_EXPERIENCE_VALUES = ["Strong", "Moderate", "Weak", "Insufficient Evidence"]
+V2_SUITABILITY_VALUES = [
+    "Strong Match",
+    "Potential Match",
+    "Weak Match",
+    "Insufficient Evidence",
+    "Not Suitable",
+]
+V2_FLEXIBILITY_VALUES = ["Confirmed Flexible", "Potentially Flexible", "Not Established"]
+V2_RECOMMENDATION_VALUES = [
+    "Recommended",
+    "Further Review",
+    "Not Recommended",
+    "Not Established",
+]
+V2_ATTRIBUTION_VALUES = [
+    "Direct employer",
+    "Recruitment agency",
+    "Job-board publisher",
+    "End client",
+    "Unknown",
+]
+V2_EVALUATION_STATUS_VALUES = [
+    "Preliminary",
+    "Final",
+    "Blocked",
+    "Pending research/verification",
+    "No enrichment needed",
+    "Not Evaluated",
+]
+
+TRACKER_DATA_RANGE = "A1:AF"
+RUN_DATA_RANGE = "A1:X"
 
 
 def fail(message: str) -> None:
@@ -234,7 +282,7 @@ def enforce_normal_overrides(args: argparse.Namespace) -> None:
 
 
 def get_service():
-    return ga.build_service("sheets", "v4")
+    return build_google_service("sheets", "v4")
 
 
 def quote_sheet(name: str) -> str:
@@ -364,6 +412,116 @@ def read_sheet_rows(
     return rows
 
 
+def read_sheet_rows_compatible(
+    service,
+    spreadsheet_id: str,
+    sheet: str,
+    *,
+    base_headers: list[str],
+    v2_headers: list[str],
+    data_range: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    values = read_values(service, spreadsheet_id, sheet, data_range)
+    if not values:
+        fail(f"sheet {sheet!r} is empty; expected a header row")
+
+    actual = [str(v) if v is not None else "" for v in values[0]]
+    expected: list[str] | None = None
+    # Check the longer variant first: v2 is the additive extension of base,
+    # so a v2 header must not be misread as a base header with trailing blanks.
+    for variant in (v2_headers, base_headers):
+        if len(actual) >= len(variant) and actual[: len(variant)] == variant and all(
+            cell == "" for cell in actual[len(variant):]
+        ):
+            expected = variant
+            break
+
+    if expected is None:
+        details = []
+        for label, variant in (("base", base_headers), ("v2", v2_headers)):
+            if len(actual) != len(variant):
+                details.append(
+                    f"{label}: expected {len(variant)} columns, "
+                    f"found {len(actual)}"
+                )
+                continue
+            diffs = [
+                f"column {index}: expected {expected_header!r}, "
+                f"found {observed!r}"
+                for index, (expected_header, observed) in enumerate(
+                    zip(variant, actual), start=1
+                )
+                if expected_header != observed
+            ]
+            if diffs:
+                details.append(f"{label}: " + "; ".join(diffs[:3]))
+        fail(f"header mismatch in {sheet!r}; " + "; ".join(details))
+
+    rows: list[dict[str, Any]] = []
+    for offset, row in enumerate(values[1:], start=2):
+        values_padded = pad_row(
+            ["" if v is None else v for v in row],
+            len(expected),
+        )
+        if not any(str(v).strip() for v in values_padded):
+            continue
+        rows.append(
+            {
+                "row_number": offset,
+                "values": values_padded,
+            }
+        )
+    return rows, expected
+
+
+def _read_tracker_rows_compatible(
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    *,
+    expected_v2: bool,
+) -> list[dict[str, Any]]:
+    rows, headers = read_sheet_rows_compatible(
+        service,
+        spreadsheet_id,
+        tracker,
+        base_headers=TRACKER_HEADERS,
+        v2_headers=TRACKER_V2_HEADERS,
+        data_range=TRACKER_DATA_RANGE,
+    )
+    expected = TRACKER_V2_HEADERS if expected_v2 else TRACKER_HEADERS
+    if headers != expected:
+        fail(
+            f"Tracker sheet is not in "
+            f"{'v2' if expected_v2 else 'base'} format"
+        )
+    return rows
+
+
+def _read_run_rows_compatible(
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    *,
+    expected_v2: bool,
+) -> list[dict[str, Any]]:
+    rows, headers = read_sheet_rows_compatible(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        base_headers=RUN_HEADERS,
+        v2_headers=RUN_V2_HEADERS,
+        data_range=RUN_DATA_RANGE,
+    )
+    expected = RUN_V2_HEADERS if expected_v2 else RUN_HEADERS
+    if headers != expected:
+        fail(
+            f"Run History sheet is not in "
+            f"{'v2' if expected_v2 else 'base'} format"
+        )
+    return rows
+
+
 def require_header_rows(
     service,
     spreadsheet_id: str,
@@ -380,21 +538,38 @@ def require_header_rows(
             f"found {names!r}, expected {[tracker, run_sheet]!r}"
         )
 
-    read_sheet_rows(
+    tracker_rows, tracker_headers = read_sheet_rows_compatible(
         service,
         spreadsheet_id,
         tracker,
-        TRACKER_HEADERS,
-        TRACKER_DATA_RANGE,
+        base_headers=TRACKER_HEADERS,
+        v2_headers=TRACKER_V2_HEADERS,
+        data_range=TRACKER_DATA_RANGE,
     )
-    read_sheet_rows(
+    run_rows, run_headers = read_sheet_rows_compatible(
         service,
         spreadsheet_id,
         run_sheet,
-        RUN_HEADERS,
-        RUN_DATA_RANGE,
+        base_headers=RUN_HEADERS,
+        v2_headers=RUN_V2_HEADERS,
+        data_range=RUN_DATA_RANGE,
     )
-    return meta
+    tracker_variant = "v2" if tracker_headers == TRACKER_V2_HEADERS else "base"
+    run_variant = "v2" if run_headers == RUN_V2_HEADERS else "base"
+    if tracker_variant != run_variant:
+        fail(
+            "Tracker and Run History schemas must match; "
+            f"found Tracker {tracker_variant} and Run History {run_variant}"
+        )
+    return {
+        **meta,
+        "tracker_rows": tracker_rows,
+        "run_rows": run_rows,
+        "tracker_headers": tracker_headers,
+        "run_headers": run_headers,
+        "tracker_variant": tracker_variant,
+        "run_variant": run_variant,
+    }
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -655,6 +830,369 @@ def build_new_row(raw: dict[str, Any]) -> list[Any]:
     ]
 
 
+def build_new_row_v2(raw: dict[str, Any]) -> list[Any]:
+    """Build one 32-column Tracker row for a new opportunity."""
+
+    row = build_tracker_row_v2(raw)
+    if len(row) != len(TRACKER_V2_HEADERS):
+        fail(
+            f"internal error: v2 Tracker row has {len(row)} columns, "
+            f"expected {len(TRACKER_V2_HEADERS)}"
+        )
+    return row
+
+
+def build_update_parts_v2(
+    existing: list[Any],
+    raw: dict[str, Any],
+) -> tuple[list[Any], list[Any], list[Any], bool, dict[str, Any] | None]:
+    """Return v2 write parts: A:L, N:T, W:AF, URL retained, URL change.
+
+    Columns M (Date Discovered), U (Application Status), and V (Notes) are
+    outside all write ranges and remain protected. Existing URLs and their
+    verification status are never silently replaced.
+    """
+
+    if len(existing) < 32:
+        fail("existing v2 Tracker row has fewer than 32 columns")
+
+    left = list(existing[:12])
+    middle = list(existing[13:20])
+    right = list(existing[22:32])
+
+    def update_left(index: int, *names: str) -> None:
+        value = text_value(raw, *names)
+        if value:
+            left[index] = value
+
+    def update_middle(index: int, *names: str) -> None:
+        value = text_value(raw, *names)
+        if value:
+            middle[index] = value
+
+    def update_right(index: int, *names: str) -> None:
+        value = text_value(raw, *names)
+        if value:
+            right[index] = value
+
+    update_left(1, "job_title", "Job Title")
+    update_left(2, "company", "Company")
+    update_left(3, "location", "Location")
+    update_left(4, "work_mode", "Work Mode")
+    update_left(5, "employment_type", "Employment Type")
+    update_left(6, "experience_required", "Experience Required")
+    update_left(7, "key_skills", "Key Skills")
+    update_left(8, "salary", "Salary")
+
+    source_posting_id = text_value(
+        raw,
+        "source_posting_id",
+        "Source Posting ID",
+    )
+    left[9] = union_sources(
+        existing[9],
+        add_source_id(
+            list_or_text(raw, "job_sources", "Job Source(s)"),
+            source_posting_id,
+        ),
+    )
+
+    existing_url = str(existing[10]).strip()
+    new_url = text_value(raw, "job_url", "Job URL")
+    existing_status = str(existing[11]).strip()
+    new_status = text_value(
+        raw,
+        "url_verification_status",
+        "URL Verification Status",
+    )
+
+    url_changed = (
+        bool(existing_url)
+        and bool(new_url)
+        and normalize_url(existing_url) != normalize_url(new_url)
+    )
+
+    if not existing_url:
+        left[10] = new_url
+        if new_status:
+            left[11] = new_status
+    elif not url_changed:
+        if new_status:
+            left[11] = new_status
+
+    url_change = None
+    if url_changed:
+        url_change = {
+            "job_id": text_value(raw, "job_id", "Job ID"),
+            "existing_url": existing_url,
+            "new_url": new_url,
+            "existing_status": existing_status,
+            "new_status": new_status,
+        }
+
+    update_middle(0, "suitability", "Suitability")
+    update_middle(1, "confidence", "Confidence")
+    update_middle(2, "experience_assessment", "Experience Assessment")
+    update_middle(3, "match_explanation", "Match Explanation")
+    update_middle(4, "key_gaps", "Key Gaps")
+    update_middle(5, "company_research", "Company Research")
+    middle[6] = union_sources(
+        existing[19],
+        list_or_text(raw, "research_sources", "Research Sources"),
+    )
+
+    # Appended columns 23-32. Empty incoming values leave the existing value
+    # untouched, except that a new final recommendation should be authoritative.
+    update_right(0, "record_source", "Record Source")
+    update_right(1, "screening_outcome", "Screening Outcome")
+    update_right(2, "screening_note", "Screening Note")
+    update_right(3, "technical_alignment", "Technical Alignment")
+    update_right(4, "experience_eligibility", "Experience Eligibility")
+    update_right(5, "overall_suitability", "Overall Suitability")
+    update_right(6, "experience_flexibility", "Experience Flexibility")
+    update_right(7, "recommendation", "Recommendation")
+    update_right(8, "employer_attribution", "Employer Attribution")
+    update_right(9, "evaluation_status", "Evaluation Status")
+
+    return left, middle, right, bool(existing_url), url_change
+
+
+def upsert_opportunities_v2(
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    opportunities: list[dict[str, Any]],
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Upsert opportunities into the additive 32-column Tracker schema."""
+
+    rows = _read_tracker_rows_compatible(
+        service,
+        spreadsheet_id,
+        tracker,
+        expected_v2=True,
+    )
+
+    summary: dict[str, Any] = {
+        "seen": len(opportunities),
+        "updated": 0,
+        "appended": 0,
+        "duplicates_in_run": 0,
+        "ambiguous": [],
+        "errors": [],
+        "validation_errors": [],
+        "url_preserved": 0,
+        "url_changes": [],
+        "dry_run": dry_run,
+    }
+
+    processed_row_numbers: set[int] = set()
+
+    for raw in opportunities:
+        if not isinstance(raw, dict):
+            summary["errors"].append(
+                {"job_id": "", "error": "opportunity is not a JSON object"}
+            )
+            continue
+
+        try:
+            match, ambiguous_rows = find_existing_row(rows, raw)
+
+            if ambiguous_rows:
+                summary["ambiguous"].append(
+                    {
+                        "job_id": text_value(raw, "job_id", "Job ID"),
+                        "job_url": text_value(raw, "job_url", "Job URL"),
+                        "candidate_rows": ambiguous_rows,
+                    }
+                )
+                continue
+
+            if match is None:
+                row = build_new_row_v2(raw)
+                match_row = len(rows) + 2
+
+                if not dry_run:
+                    updates = append_values(
+                        service,
+                        spreadsheet_id,
+                        tracker,
+                        "A1:AF",
+                        [row],
+                    )
+                    parsed_row = _row_from_updates(
+                        updates.get("updatedRange", "")
+                    )
+                    if parsed_row is not None:
+                        match_row = parsed_row
+
+                rows.append(
+                    {
+                        "row_number": match_row,
+                        "values": pad_row(row, len(TRACKER_V2_HEADERS)),
+                    }
+                )
+                processed_row_numbers.add(match_row)
+                summary["appended"] += 1
+
+                if not dry_run:
+                    try:
+                        apply_tracker_row_validation(
+                            service,
+                            spreadsheet_id,
+                            tracker,
+                            [match_row],
+                        )
+                    except Exception as exc:
+                        summary["validation_errors"].append(
+                            {
+                                "job_id": text_value(raw, "job_id", "Job ID"),
+                                "job_url": text_value(raw, "job_url", "Job URL"),
+                                "row_number": match_row,
+                                "error": str(exc),
+                            }
+                        )
+            else:
+                if match["row_number"] in processed_row_numbers:
+                    summary["duplicates_in_run"] += 1
+                    continue
+
+                existing = match["values"]
+                left, middle, right, url_preserved, url_change = (
+                    build_update_parts_v2(existing, raw)
+                )
+
+                if not dry_run:
+                    write_values(
+                        service,
+                        spreadsheet_id,
+                        tracker,
+                        f"A{match['row_number']}:L{match['row_number']}",
+                        [left],
+                    )
+                    write_values(
+                        service,
+                        spreadsheet_id,
+                        tracker,
+                        f"N{match['row_number']}:T{match['row_number']}",
+                        [middle],
+                    )
+                    write_values(
+                        service,
+                        spreadsheet_id,
+                        tracker,
+                        f"W{match['row_number']}:AF{match['row_number']}",
+                        [right],
+                    )
+
+                    updated_values = list(existing)
+                    updated_values[:12] = left
+                    updated_values[13:20] = middle
+                    updated_values[22:32] = right
+                    match["values"] = updated_values
+
+                processed_row_numbers.add(match["row_number"])
+
+                if url_preserved:
+                    summary["url_preserved"] += 1
+                if url_change:
+                    summary["url_changes"].append(url_change)
+                summary["updated"] += 1
+
+        except Exception as exc:  # noqa: BLE001 - report per-row and continue
+            summary["errors"].append(
+                {
+                    "job_id": text_value(raw, "job_id", "Job ID"),
+                    "job_url": text_value(raw, "job_url", "Job URL"),
+                    "error": str(exc),
+                }
+            )
+
+    return summary
+
+
+def append_run_history_v2(
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    record: dict[str, Any],
+    *,
+    counts: dict[str, Any] | None = None,
+    coverage_summary: str = "",
+    google_sheets_status: str = "Not recorded",
+    gmail_status: str = "Disabled",
+) -> dict[str, Any]:
+    row = build_run_row_v2(
+        record,
+        counts=counts,
+        coverage_summary=coverage_summary,
+        google_sheets_status=google_sheets_status,
+        gmail_status=gmail_status,
+    )
+    if len(row) != len(RUN_V2_HEADERS):
+        fail(
+            f"internal error: v2 Run History row has {len(row)} columns, "
+            f"expected {len(RUN_V2_HEADERS)}"
+        )
+    return append_values(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        "A1:X",
+        [row],
+    )
+
+
+def run_history_has_run_id_v2(
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    run_id: str | None,
+) -> bool:
+    if not run_id:
+        return False
+    rows = _read_run_rows_compatible(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        expected_v2=True,
+    )
+    target = str(run_id).strip()
+    return any(
+        str(row["values"][0]).strip() == target for row in rows
+    )
+
+
+def verify_structure_v2(
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    run_sheet: str,
+) -> None:
+    """Verify the additive v2 header widths without modifying the sheet."""
+
+    tracker_rows = _read_tracker_rows_compatible(
+        service,
+        spreadsheet_id,
+        tracker,
+        expected_v2=True,
+    )
+    run_rows = _read_run_rows_compatible(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        expected_v2=True,
+    )
+
+    if len(TRACKER_V2_HEADERS) != 32:
+        fail("Tracker v2 header must contain exactly 32 columns")
+    if len(RUN_V2_HEADERS) != 24:
+        fail("Run History v2 header must contain exactly 24 columns")
+
+    print(f"v2 Tracker data rows: {len(tracker_rows)}")
+    print(f"v2 Run History data rows: {len(run_rows)}")
+
+
 def find_existing_row(
     rows: list[dict[str, Any]],
     raw: dict[str, Any],
@@ -835,12 +1373,11 @@ def upsert_opportunities(
     opportunities: list[dict[str, Any]],
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    rows = read_sheet_rows(
+    rows = _read_tracker_rows_compatible(
         service,
         spreadsheet_id,
         tracker,
-        TRACKER_HEADERS,
-        TRACKER_DATA_RANGE,
+        expected_v2=False,
     )
 
     summary: dict[str, Any] = {
@@ -987,7 +1524,7 @@ def build_run_row(record: dict[str, Any]) -> list[Any]:
     def value(*names: str) -> Any:
         return pick(record, *names)
 
-    gmail_status = value("gmail_status", "Gmail Status") or "Out of scope"
+    gmail_status = value("gmail_status", "Gmail Status") or "Disabled"
 
     return [
         value("run_id", "Run ID")
@@ -1045,12 +1582,11 @@ def run_history_has_run_id(
     if not run_id:
         return False
 
-    rows = read_sheet_rows(
+    rows = _read_run_rows_compatible(
         service,
         spreadsheet_id,
         run_sheet,
-        RUN_HEADERS,
-        RUN_DATA_RANGE,
+        expected_v2=False,
     )
     target = str(run_id).strip()
     return any(
@@ -1080,24 +1616,59 @@ def cmd_init(args: argparse.Namespace) -> int:
             f"found {names!r}, expected {[tracker, run_sheet]!r}"
         )
 
-    # Write the exact headers.
-    write_values(
+    # Preserve an existing base or v2 header row. Only an empty worksheet is
+    # initialized with the original base 22/20 schema; never rewrite v2 columns
+    # or existing data.
+    tracker_values = read_values(
+        service, spreadsheet_id, tracker, "A1:AF1"
+    )
+    run_values = read_values(service, spreadsheet_id, run_sheet, "A1:X1")
+    tracker_header = tracker_values[0] if tracker_values else []
+    run_header = run_values[0] if run_values else []
+    tracker_variant, run_variant = _validate_variants(args)
+    if tracker_header == TRACKER_V2_HEADERS:
+        tracker_variant = "v2"
+    if run_header == RUN_V2_HEADERS:
+        run_variant = "v2"
+    tracker_headers, run_headers = _headers_for_variant(tracker_variant)
+
+    if tracker_header not in (TRACKER_HEADERS, TRACKER_V2_HEADERS):
+        if tracker_header:
+            fail(
+                "unexpected Tracker header row; refusing to rewrite it. "
+                f"found {len(tracker_header)} columns"
+            )
+        write_values(
+            service,
+            spreadsheet_id,
+            tracker,
+            "A1:AF1" if tracker_variant == "v2" else "A1:V1",
+            [tracker_headers],
+        )
+
+    if run_header not in (RUN_HEADERS, RUN_V2_HEADERS):
+        if run_header:
+            fail(
+                "unexpected Run History header row; refusing to rewrite it. "
+                f"found {len(run_header)} columns"
+            )
+        write_values(
+            service,
+            spreadsheet_id,
+            run_sheet,
+            "A1:X1" if run_variant == "v2" else "A1:T1",
+            [run_headers],
+        )
+
+    # Reapply usability settings idempotently.
+    apply_formatting(
         service,
         spreadsheet_id,
         tracker,
-        "A1:V1",
-        [TRACKER_HEADERS],
-    )
-    write_values(
-        service,
-        spreadsheet_id,
         run_sheet,
-        "A1:T1",
-        [RUN_HEADERS],
+        tracker_variant=tracker_variant,
+        run_variant=run_variant,
     )
-
-    # Reapply usability settings idempotently.
-    apply_formatting(service, spreadsheet_id, tracker, run_sheet)
 
     verify_structure(
         service,
@@ -1108,6 +1679,26 @@ def cmd_init(args: argparse.Namespace) -> int:
     )
     print(f"initialized spreadsheet {spreadsheet_id}")
     return 0
+
+
+def _validate_variants(args: argparse.Namespace) -> tuple[str, str]:
+    tracker_variant = getattr(args, "tracker_variant", None) or "base"
+    run_variant = getattr(args, "run_variant", None) or tracker_variant
+    if tracker_variant not in ("base", "v2"):
+        fail("--tracker-variant must be 'base' or 'v2'")
+    if run_variant not in ("base", "v2"):
+        fail("--run-variant must be 'base' or 'v2'")
+    if tracker_variant != run_variant:
+        fail("--tracker-variant and --run-variant must match")
+    return tracker_variant, run_variant
+
+
+def _headers_for_variant(
+    variant: str,
+) -> tuple[list[str], list[str]]:
+    if variant == "v2":
+        return list(TRACKER_V2_HEADERS), list(RUN_V2_HEADERS)
+    return list(TRACKER_HEADERS), list(RUN_HEADERS)
 
 
 # Approved, explicit creation path only. Normal commands never call this.
@@ -1143,6 +1734,9 @@ def cmd_create(args: argparse.Namespace) -> int:
         fail("--run-history-sheet must be non-empty")
     if tracker.casefold() == run_sheet.casefold():
         fail("--tracker-sheet and --run-history-sheet must be distinct")
+
+    tracker_variant, run_variant = _validate_variants(args)
+    tracker_headers, run_headers = _headers_for_variant(tracker_variant)
 
     service = get_service()
     created = service.spreadsheets().create(
@@ -1187,22 +1781,45 @@ def cmd_create(args: argparse.Namespace) -> int:
         },
     ).execute()
 
-    write_values(
+    if tracker_variant == "v2":
+        write_values(
+            service,
+            spreadsheet_id,
+            tracker,
+            "A1:AF1",
+            [tracker_headers],
+        )
+        write_values(
+            service,
+            spreadsheet_id,
+            run_sheet,
+            "A1:X1",
+            [run_headers],
+        )
+    else:
+        write_values(
+            service,
+            spreadsheet_id,
+            tracker,
+            "A1:V1",
+            [TRACKER_HEADERS],
+        )
+        write_values(
+            service,
+            spreadsheet_id,
+            run_sheet,
+            "A1:T1",
+            [RUN_HEADERS],
+        )
+
+    apply_formatting(
         service,
         spreadsheet_id,
         tracker,
-        "A1:V1",
-        [TRACKER_HEADERS],
-    )
-    write_values(
-        service,
-        spreadsheet_id,
         run_sheet,
-        "A1:T1",
-        [RUN_HEADERS],
+        tracker_variant=tracker_variant,
+        run_variant=run_variant,
     )
-
-    apply_formatting(service, spreadsheet_id, tracker, run_sheet)
     verify_structure(
         service,
         spreadsheet_id,
@@ -1239,7 +1856,15 @@ def apply_formatting(
     spreadsheet_id: str,
     tracker: str,
     run_sheet: str,
+    tracker_variant: str = "base",
+    run_variant: str | None = None,
 ) -> None:
+    if run_variant is None:
+        run_variant = tracker_variant
+    if tracker_variant not in ("base", "v2") or run_variant not in ("base", "v2"):
+        fail("formatting variants must be 'base' or 'v2'")
+    if tracker_variant != run_variant:
+        fail("tracker and run formatting variants must match")
     meta = get_metadata(service, spreadsheet_id)
     sheet_ids = {
         sheet["properties"]["title"]: sheet["properties"]["sheetId"]
@@ -1267,10 +1892,12 @@ def apply_formatting(
     tracker_widths = [
         110, 240, 180, 160, 120, 150, 180, 260, 140, 220, 320,
         180, 120, 160, 110, 360, 420, 300, 500, 360, 160, 300,
+        160, 200, 300, 180, 220, 240, 240, 220, 240, 240,
     ]
     run_widths = [
         140, 120, 140, 200, 180, 240, 180, 140, 140, 140,
         140, 200, 220, 160, 160, 220, 180, 140, 400, 500,
+        160, 360, 360, 360,
     ]
 
     requests: list[dict[str, Any]] = []
@@ -1306,10 +1933,17 @@ def apply_formatting(
         }
     }
 
+    if tracker_variant == "v2":
+        tracker_header_end = 32
+        run_header_end = 24
+    else:
+        tracker_header_end = 22
+        run_header_end = 20
+
     requests.append(
         {
             "repeatCell": {
-                "range": sheet_range(tracker_id, 0, 0, 22, 1),
+                "range": sheet_range(tracker_id, 0, 0, tracker_header_end, 1),
                 "cell": header_fmt,
                 "fields": (
                     "userEnteredFormat.textFormat.bold,"
@@ -1323,7 +1957,7 @@ def apply_formatting(
     requests.append(
         {
             "repeatCell": {
-                "range": sheet_range(run_id, 0, 0, 20, 1),
+                "range": sheet_range(run_id, 0, 0, run_header_end, 1),
                 "cell": header_fmt,
                 "fields": (
                     "userEnteredFormat.textFormat.bold,"
@@ -1334,7 +1968,10 @@ def apply_formatting(
         }
     )
 
-    for column in [15, 16, 17, 18, 19, 21]:
+    wrap_columns = [15, 16, 17, 18, 19, 21]
+    if tracker_variant == "v2":
+        wrap_columns.extend([23, 24, 25, 26, 27, 28, 29, 30, 31, 32])
+    for column in wrap_columns:
         requests.append(
             {
                 "repeatCell": {
@@ -1379,12 +2016,26 @@ def apply_formatting(
     def validation(values: list[str]) -> dict[str, Any]:
         return validation_rule(values)
 
-    for column, values in [
+    validation_columns = [
         (11, URL_VALUES),
         (13, SUITABILITY_VALUES),
         (14, CONFIDENCE_VALUES),
         (20, APPLICATION_VALUES),
-    ]:
+    ]
+    if tracker_variant == "v2":
+        validation_columns.extend(
+            [
+                (24, V2_SCREENING_VALUES),
+                (26, V2_TECHNICAL_VALUES),
+                (27, V2_EXPERIENCE_VALUES),
+                (28, V2_SUITABILITY_VALUES),
+                (29, V2_FLEXIBILITY_VALUES),
+                (30, V2_RECOMMENDATION_VALUES),
+                (31, V2_ATTRIBUTION_VALUES),
+                (32, V2_EVALUATION_STATUS_VALUES),
+            ]
+        )
+    for column, values in validation_columns:
         requests.append(
             {
                 "repeatCell": {
@@ -1449,7 +2100,9 @@ def apply_formatting(
             }
         )
 
-    for sid, columns in ((tracker_id, 22), (run_id, 20)):
+    filter_columns = 32 if tracker_variant == "v2" else 22
+    filter_run_columns = 24 if run_variant == "v2" else 20
+    for sid, columns in ((tracker_id, filter_columns), (run_id, filter_run_columns)):
         requests.append(
             {
                 "setBasicFilter": {
@@ -1554,24 +2207,36 @@ def verify_structure(
         if frozen_rows != 1:
             fail(f"{props.get('title')!r} header row is not frozen")
 
-    tracker_rows = read_sheet_rows(
+    tracker_rows, tracker_headers = read_sheet_rows_compatible(
         service,
         spreadsheet_id,
         tracker,
-        TRACKER_HEADERS,
-        TRACKER_DATA_RANGE,
+        base_headers=TRACKER_HEADERS,
+        v2_headers=TRACKER_V2_HEADERS,
+        data_range=TRACKER_DATA_RANGE,
     )
-    run_rows = read_sheet_rows(
+    run_rows, run_headers = read_sheet_rows_compatible(
         service,
         spreadsheet_id,
         run_sheet,
-        RUN_HEADERS,
-        RUN_DATA_RANGE,
+        base_headers=RUN_HEADERS,
+        v2_headers=RUN_V2_HEADERS,
+        data_range=RUN_DATA_RANGE,
     )
 
     print(f"spreadsheet: {spreadsheet_id}")
     print(f"title: {meta.get('properties', {}).get('title', '')}")
     print(f"worksheets: {names}")
+    print(
+        "Tracker schema: "
+        f"{len(tracker_headers)} columns "
+        f"({'v2' if tracker_headers == TRACKER_V2_HEADERS else 'base'})"
+    )
+    print(
+        "Run History schema: "
+        f"{len(run_headers)} columns "
+        f"({'v2' if run_headers == RUN_V2_HEADERS else 'base'})"
+    )
     print(f"Tracker data rows: {len(tracker_rows)}")
     print(f"Run History data rows: {len(run_rows)}")
 
@@ -1619,15 +2284,29 @@ def cmd_upsert(args: argparse.Namespace) -> int:
         fail("opportunities JSON must be an object or an array of objects")
 
     service = get_service()
-    require_header_rows(service, spreadsheet_id, tracker, run_sheet)
-
-    summary = upsert_opportunities(
+    meta = require_header_rows(
         service,
         spreadsheet_id,
         tracker,
-        data,
-        dry_run=args.dry_run,
+        run_sheet,
     )
+
+    if meta.get("tracker_variant", "base") == "v2":
+        summary = upsert_opportunities_v2(
+            service,
+            spreadsheet_id,
+            tracker,
+            data,
+            dry_run=args.dry_run,
+        )
+    else:
+        summary = upsert_opportunities(
+            service,
+            spreadsheet_id,
+            tracker,
+            data,
+            dry_run=args.dry_run,
+        )
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -1788,7 +2467,7 @@ def failed_sync_record(
             "previously_known_opportunities": None,
             "New Opportunities": None,
             "Previously Known Opportunities": None,
-            "gmail_status": record.get("gmail_status") or "Out of scope",
+            "gmail_status": record.get("gmail_status") or "Disabled",
             "errors_and_limitations": str(exc),
             "run_summary": "Run failed before completion.",
         }
@@ -1834,6 +2513,44 @@ def cmd_run_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def _workflow_record_complete(record: dict[str, Any]) -> bool:
+    """Return True only when the run record explicitly claims workflow completion.
+
+    A clean spreadsheet sync is not evidence that discovery, evaluation,
+    research, or verification completed. cmd_sync requires an explicit
+    workflow_complete flag or workflow_status of complete/completed/final
+    before it writes Completed/OK.
+    """
+    value = record.get("workflow_complete")
+    if value is True or str(value).strip().lower() in {"true", "yes", "1"}:
+        return True
+    status = str(record.get("workflow_status") or "").strip().lower()
+    return status in {"complete", "completed", "final"}
+
+
+def _run_history_counts(record: dict[str, Any]) -> dict[str, Any]:
+    """Return the run's screening/recommendation counts for Run History.
+
+    The pipeline records a nested ``counts`` object. Older run records may
+    carry ``screening_counts``/``recommendation_counts`` instead; support both
+    so the authoritative v2 columns are populated from the run record rather
+    than silently left empty.
+    """
+
+    counts = record.get("counts")
+    if isinstance(counts, dict):
+        return dict(counts)
+
+    screening = record.get("screening_counts")
+    recommendations = record.get("recommendation_counts")
+    if screening is not None or recommendations is not None:
+        return {
+            "screening": dict(screening or {}),
+            "recommendations": dict(recommendations or {}),
+        }
+    return {}
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
     enforce_normal_overrides(args)
     run_started = run_timestamp()
@@ -1846,6 +2563,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     tracker_summary: dict[str, Any] | None = None
     tracker_work_completed = False
     history_appended = False
+    tracker_variant = "base"
+    run_row: list[Any] | None = None
 
     def run_is_clean(summary: dict[str, Any]) -> bool:
         return not (
@@ -1880,20 +2599,30 @@ def cmd_sync(args: argparse.Namespace) -> int:
             )
 
         service = get_service()
-        require_header_rows(
+        meta = require_header_rows(
             service,
             spreadsheet_id,
             tracker,
             run_sheet,
         )
+        tracker_variant = meta.get("tracker_variant", "base")
 
-        summary = upsert_opportunities(
-            service,
-            spreadsheet_id,
-            tracker,
-            opportunities_data,
-            dry_run=args.dry_run,
-        )
+        if meta.get("tracker_variant", "base") == "v2":
+            summary = upsert_opportunities_v2(
+                service,
+                spreadsheet_id,
+                tracker,
+                opportunities_data,
+                dry_run=args.dry_run,
+            )
+        else:
+            summary = upsert_opportunities(
+                service,
+                spreadsheet_id,
+                tracker,
+                opportunities_data,
+                dry_run=args.dry_run,
+            )
 
         tracker_summary = summary
         tracker_work_completed = True
@@ -1904,27 +2633,95 @@ def cmd_sync(args: argparse.Namespace) -> int:
             len(opportunities_data),
             run_started,
         )
+        run_counts = _run_history_counts(run_record)
+
+        workflow_complete = _workflow_record_complete(run_record)
+        if not workflow_complete:
+            run_record["run_status"] = "Partial"
+            run_record["google_sheets_status"] = "PARTIAL"
+            note = (
+                "Synchronization completed; workflow completeness was not "
+                "explicitly recorded."
+            )
+            existing_errors = run_record.get("errors_and_limitations") or ""
+            if not isinstance(existing_errors, str):
+                existing_errors = json.dumps(
+                    existing_errors,
+                    ensure_ascii=False,
+                )
+            run_record["errors_and_limitations"] = "\n".join(
+                filter(None, [existing_errors, note])
+            )
 
         if args.dry_run:
+            output: dict[str, Any] = {
+                "dry_run": True,
+                "tracker": summary,
+                "run_record": run_record,
+            }
+            if tracker_variant == "v2":
+                output["run_history_row"] = build_run_row_v2(
+                    run_record,
+                    counts=run_counts,
+                    coverage_summary=(
+                        f"appended={summary['appended']}, "
+                        f"updated={summary['updated']}, "
+                        f"ambiguous={len(summary['ambiguous'])}, "
+                        f"errors={len(summary['errors'])}"
+                    ),
+                    google_sheets_status="PARTIAL"
+                    if not run_is_clean(summary)
+                    else "OK",
+                    gmail_status="Disabled",
+                )
             print(
                 json.dumps(
-                    {
-                        "dry_run": True,
-                        "tracker": summary,
-                        "run_record": run_record,
-                    },
+                    output,
                     ensure_ascii=False,
                     indent=2,
                 )
             )
-            return 0 if run_is_clean(summary) else 2
+            return 0 if run_is_clean(summary) and workflow_complete else 2
 
-        updates = append_run_history(
-            service,
-            spreadsheet_id,
-            run_sheet,
-            run_record,
-        )
+        if tracker_variant == "v2":
+            run_row = build_run_row_v2(
+                run_record,
+                counts=run_counts,
+                coverage_summary=(
+                    f"appended={summary['appended']}, "
+                    f"updated={summary['updated']}, "
+                    f"ambiguous={len(summary['ambiguous'])}, "
+                    f"errors={len(summary['errors'])}"
+                ),
+                google_sheets_status="PARTIAL"
+                if not run_is_clean(summary)
+                else "OK",
+                gmail_status="Disabled",
+            )
+            updates = append_run_history_v2(
+                service,
+                spreadsheet_id,
+                run_sheet,
+                run_record,
+                counts=run_counts,
+                coverage_summary=(
+                    f"appended={summary['appended']}, "
+                    f"updated={summary['updated']}, "
+                    f"ambiguous={len(summary['ambiguous'])}, "
+                    f"errors={len(summary['errors'])}"
+                ),
+                google_sheets_status="PARTIAL"
+                if not run_is_clean(summary)
+                else "OK",
+                gmail_status="Disabled",
+            )
+        else:
+            updates = append_run_history(
+                service,
+                spreadsheet_id,
+                run_sheet,
+                run_record,
+            )
         history_appended = True
 
         print(
@@ -1932,12 +2729,17 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 {
                     "tracker": summary,
                     "run_history_updates": updates,
+                    **(
+                        {"run_history_row": run_row}
+                        if tracker_variant == "v2"
+                        else {}
+                    ),
                 },
                 ensure_ascii=False,
                 indent=2,
             )
         )
-        return 0 if run_is_clean(summary) else 2
+        return 0 if run_is_clean(summary) and workflow_complete else 2
 
     except Exception as exc:
         if args.dry_run:
@@ -1954,15 +2756,21 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
             try:
                 service = get_service()
-                require_header_rows(
+                partial_meta = require_header_rows(
                     service,
                     spreadsheet_id,
                     tracker,
                     run_sheet,
                 )
+                partial_variant = partial_meta["tracker_variant"]
 
                 run_id = run_record.get("run_id")
-                if run_history_has_run_id(
+                has_run_id = (
+                    run_history_has_run_id_v2
+                    if partial_variant == "v2"
+                    else run_history_has_run_id
+                )
+                if has_run_id(
                     service,
                     spreadsheet_id,
                     run_sheet,
@@ -2022,12 +2830,41 @@ def cmd_sync(args: argparse.Namespace) -> int:
                     f"{base_summary} Run History could not be appended: {exc}"
                 )
 
-                append_run_history(
-                    service,
-                    spreadsheet_id,
-                    run_sheet,
-                    partial_record,
-                )
+                if partial_variant == "v2":
+                    run_row = build_run_row_v2(
+                        partial_record,
+                        counts=_run_history_counts(partial_record),
+                        coverage_summary=(
+                            f"appended={tracker_summary['appended']}, "
+                            f"updated={tracker_summary['updated']}, "
+                            f"ambiguous={len(tracker_summary['ambiguous'])}, "
+                            f"errors={len(tracker_summary['errors'])}"
+                        ),
+                        google_sheets_status="PARTIAL",
+                        gmail_status="Disabled",
+                    )
+                    append_run_history_v2(
+                        service,
+                        spreadsheet_id,
+                        run_sheet,
+                        partial_record,
+                        counts=_run_history_counts(partial_record),
+                        coverage_summary=(
+                            f"appended={tracker_summary['appended']}, "
+                            f"updated={tracker_summary['updated']}, "
+                            f"ambiguous={len(tracker_summary['ambiguous'])}, "
+                            f"errors={len(tracker_summary['errors'])}"
+                        ),
+                        google_sheets_status="PARTIAL",
+                        gmail_status="Disabled",
+                    )
+                else:
+                    append_run_history(
+                        service,
+                        spreadsheet_id,
+                        run_sheet,
+                        partial_record,
+                    )
 
                 print(
                     json.dumps(
@@ -2071,23 +2908,36 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if spreadsheet_id and tracker and run_sheet and not history_appended:
             try:
                 service = get_service()
-                require_header_rows(
+                final_meta = require_header_rows(
                     service,
                     spreadsheet_id,
                     tracker,
                     run_sheet,
                 )
-
-                append_run_history(
-                    service,
-                    spreadsheet_id,
-                    run_sheet,
-                    failed_sync_record(
-                        run_record,
-                        run_started,
-                        exc,
-                    ),
+                final_variant = final_meta["tracker_variant"]
+                failed_record = failed_sync_record(
+                    run_record,
+                    run_started,
+                    exc,
                 )
+                if final_variant == "v2":
+                    append_run_history_v2(
+                        service,
+                        spreadsheet_id,
+                        run_sheet,
+                        failed_record,
+                        counts=_run_history_counts(failed_record),
+                        coverage_summary="",
+                        google_sheets_status="FAILED",
+                        gmail_status="Disabled",
+                    )
+                else:
+                    append_run_history(
+                        service,
+                        spreadsheet_id,
+                        run_sheet,
+                        failed_record,
+                    )
 
                 print(
                     f"Recorded failed Run History entry with start time {run_started}.",
@@ -2165,6 +3015,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="Run History",
     )
     create.add_argument(
+        "--tracker-variant",
+        choices=("base", "v2"),
+        default="base",
+        help="Tracker header schema for a new workbook (default: base 22 columns)",
+    )
+    create.add_argument(
+        "--run-variant",
+        choices=("base", "v2"),
+        default=None,
+        help="Run History header schema; defaults to --tracker-variant",
+    )
+    create.add_argument(
         "--confirm-create-new-spreadsheet",
         action="store_true",
         help="required confirmation; this creates a new Google spreadsheet",
@@ -2176,6 +3038,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="write headers and apply usability settings to an existing spreadsheet",
     )
     add_common(init)
+    init.add_argument(
+        "--tracker-variant",
+        choices=("base", "v2"),
+        default="base",
+        help="Tracker header schema for an empty worksheet (default: base 22 columns)",
+    )
+    init.add_argument(
+        "--run-variant",
+        choices=("base", "v2"),
+        default=None,
+        help="Run History header schema; defaults to --tracker-variant",
+    )
     init.set_defaults(func=cmd_init)
 
     verify = sub.add_parser(

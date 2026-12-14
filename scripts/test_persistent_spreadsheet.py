@@ -1302,7 +1302,12 @@ def prepare_normal_command_files(tmp_path):
 
     run_record_path = tmp_path / "run.json"
     run_record_path.write_text(
-        json.dumps({"run_status": "Completed"}),
+        json.dumps(
+            {
+                "run_status": "Completed",
+                "workflow_complete": True,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -1519,7 +1524,7 @@ def test_sync_success_appends_tracker_and_run_history(
         config,
         tmp_path,
         [opportunity()],
-        {},
+        {"workflow_complete": True},
     )
 
     monkeypatch.setattr(js, "get_service", lambda: service)
@@ -1542,6 +1547,60 @@ def test_sync_success_appends_tracker_and_run_history(
     assert record[18] == ""
 
 
+def test_sync_without_workflow_completion_is_partial(
+    tmp_path,
+    monkeypatch,
+):
+    config = write_sheets_config(tmp_path / "sheets.json")
+
+    service, state = fake_tracker_service()
+
+    args = make_sync_args(
+        config,
+        tmp_path,
+        [opportunity()],
+        {},
+    )
+
+    monkeypatch.setattr(js, "get_service", lambda: service)
+
+    exit_code = js.cmd_sync(args)
+
+    assert exit_code == 2
+    assert len(state["tracker"]) == 2
+    assert len(state["run"]) == 2
+
+    record = state["run"][1]
+    assert record[2] == "Partial"
+    assert record[16] == "PARTIAL"
+    assert "workflow completeness" in record[18]
+
+
+def test_sync_with_explicit_workflow_status_complete_is_completed(
+    tmp_path,
+    monkeypatch,
+):
+    config = write_sheets_config(tmp_path / "sheets.json")
+
+    service, state = fake_tracker_service()
+
+    args = make_sync_args(
+        config,
+        tmp_path,
+        [opportunity()],
+        {"workflow_status": "Complete"},
+    )
+
+    monkeypatch.setattr(js, "get_service", lambda: service)
+
+    exit_code = js.cmd_sync(args)
+
+    assert exit_code == 0
+    record = state["run"][1]
+    assert record[2] == "Completed"
+    assert record[16] == "OK"
+
+
 def test_sync_duplicate_inputs_are_counted_once_without_duplicate_rows(
     tmp_path,
     monkeypatch,
@@ -1555,7 +1614,7 @@ def test_sync_duplicate_inputs_are_counted_once_without_duplicate_rows(
         config,
         tmp_path,
         [opp, opp],
-        {},
+        {"workflow_complete": True},
     )
 
     monkeypatch.setattr(js, "get_service", lambda: service)
@@ -1590,7 +1649,7 @@ def test_sync_dry_run_does_not_write_and_plans_accurate_counts(
         config,
         tmp_path,
         [opp, opp],
-        {},
+        {"workflow_complete": True},
         dry_run=True,
     )
 
