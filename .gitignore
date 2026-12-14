@@ -11,6 +11,11 @@ secrets/
 *.key
 token.json
 credentials.json
+*-client-secret.json
+*client_secret*.json
+*token*.json
+gcp-application-default-credentials.json
+application_default_credentials.json
 
 # Python
 __pycache__/
@@ -25,3 +30,33 @@ venv/
 
 # Python package build metadata
 *.egg-info/
+
+# Local runtime state and generated artifacts
+.jobquest/
+*.pgpass
+.pgpass
+
+# Logs, coverage, and type/lint caches
+logs/
+*.log
+coverage/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Build output
+dist/
+build/
+
+# Local database, dump, and backup files
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.dump
+*.backup
+*.bak
+*.sql.gz
