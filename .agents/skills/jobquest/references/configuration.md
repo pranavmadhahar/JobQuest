@@ -30,6 +30,87 @@ The `config/local/` directory is private and must remain excluded from version c
 
 JobQuest must use the local configuration files for normal operation. Example files must never be treated as the candidate's actual profile.
 
+## 1a. Google Workspace OAuth credentials
+
+JobQuest owns its Google OAuth configuration in the project `.env` file and
+project-local token file. It must not depend on a downloaded client-secret JSON
+or a manually modified global Hermes Google Workspace token/client secret.
+
+```dotenv
+JOBQUEST_GOOGLE_CLIENT_ID=your-google-oauth-client-id
+JOBQUEST_GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
+JOBQUEST_GOOGLE_REDIRECT_URI=http://localhost:1
+JOBQUEST_GOOGLE_OAUTH_CLIENT_TYPE=web
+```
+
+There is no `JOBQUEST_GOOGLE_CREDENTIALS_FILE`. The OAuth client is constructed
+from the client ID, client secret, redirect URI, client type, and the approved
+scopes. The token is a separate project-local file, by default
+`config/local/google-token.json`, written mode `0600` without the client secret;
+`JOBQUEST_GOOGLE_TOKEN_FILE` can override its location. Relative paths resolve
+from the JobQuest project root.
+
+For the manual callback-code workflow, the client must be a Web application
+client and `http://localhost:1` must be registered as its redirect URI. The
+manual helper rejects installed/desktop clients. Token refresh uses the Google
+client libraries where supported; refreshed tokens are written back privately.
+
+Missing, malformed, incomplete, or mismatched configuration must fail closed
+with a clear error. There must be no fallback to global Hermes credentials.
+OAuth consent, token generation, refresh, and live Google API calls remain out
+of scope for offline work; the offline tests verify flow construction and token
+handling with injected flows, not live Google behavior.
+
+## 1b. LLM access via the existing Hermes Nous proxy
+
+JobQuest does not own an LLM provider configuration, model selection, or API
+credential. The operational runner uses the built-in
+`handlers.l2="hermes_proxy"` and `handlers.evaluation="hermes_proxy"` handlers.
+For each run it starts the existing local Hermes Nous proxy with
+`hermes proxy start --provider nous` on `127.0.0.1:8645`, waits for its health
+endpoint, sends the existing L2/evaluation prompts through that
+OpenAI-compatible endpoint, and stops the proxy in a `finally` block. The
+runner refuses to bind a port that is already occupied and never adopts an
+unmanaged proxy.
+
+The proxy carries the existing Hermes Nous OAuth credential. JobQuest sends no
+API key, receives no credential, and stores none. The model name is read from
+the existing Hermes TUI/configuration (`hermes config get model.default`); the
+current fixed selection is `upstage/solar-mini-4-5:free`. JobQuest does not
+select a provider, model, endpoint credential, or fallback model.
+
+```text
+handlers:
+  l2: hermes_proxy
+  evaluation: hermes_proxy
+```
+
+The direct `"nous"` handler spec is removed. A mixed built-in/module handler
+selection is rejected. Explicit `module:attribute` handlers remain available
+for callers that supply their own approved completion source; the runner does
+not add a provider abstraction or model selector.
+
+The client sends `temperature: 0`, an optional `max_tokens`, and no
+authorization header. It maps HTTP 4xx/known rejections to provider errors and
+HTTP 5xx/timeouts to uncertain outcomes; the pipeline ledger records unknown
+cost as unknown rather than estimating it. Structured L2/evaluation JSON is
+parsed and schema-validated against the existing contracts before use.
+
+The proxy lifecycle and client are offline-tested with injected transports and
+a fake occupied-port check. A live invocation through the managed proxy uses
+the real Hermes OAuth and `upstage/solar-mini-4-5:free`; the normal pytest
+suite remains hermetic because the Hermes CLI refuses to touch the real auth
+store under `pytest`. Run the explicit live check outside pytest with:
+
+```bash
+python scripts/check_hermes_proxy_live.py
+```
+
+It starts and stops the managed proxy, prints the model/content/usage/cost of
+one request, runs the real L2/final evaluation handlers against a minimal
+fixture, and exits nonzero on any failure. It does not run the full production
+pipeline.
+
 ## 2. Configuration loading
 
 Before beginning a discovery or evaluation workflow:

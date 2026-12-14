@@ -9,7 +9,7 @@ JobQuest reports curated job opportunities through:
 
 Google Sheets is the persistent tracker for relevant opportunities that have passed initial discovery screening and been evaluated. It is not a dump of every raw listing encountered during discovery.
 
-For the current implementation, Gmail remains out of scope and is not enabled. The Gmail rules below are retained only for possible future optional use. No Gmail reporting or sending is implemented by default.
+For the current implementation, Gmail is implemented but disabled by default under the approved Approval 5 pilot. Repository default: Gmail is disabled and fail-closed, with no Gmail credentials, live connection, activation, approved recipient, or authorization bundled in the repository. Optional Gmail configuration and authorization are separate, operator-maintained settings; local runtime/pilot state is maintained independently and may differ from the repository default. A send is possible only under the applicable configuration, the single approved recipient, separate live-pilot authorization, and the hard caps of 3 live pilot attempts and 3 confirmed/reconciled reports. Sender identity must match the configured expected account, read-back must reconcile by send ID/run ID/report hash, a denied third attempt consumes the third attempt and exhausts the pilot, a fourth attempt is rejected without sending, and dry runs consume neither count.
 
 ## 2. Google Sheets structure
 
@@ -40,9 +40,11 @@ The three URL-related fields are core and always present:
 
 They must not be disabled by configuration. `Job Source(s)` should preserve the original source and any additional sources where the same opportunity is discovered.
 
-### 2.2 Tracker worksheet — 22 columns
+**Production schema.** The existing `JobQuest Tracker` workbook remains base 22/20 and must not be migrated to v2 without explicit approval. The 32/24 schemas below are the additive v2 schemas supported for new or explicitly approved workbooks; base `Tracker` rows are 22 columns and base `Run History` rows are 20 columns.
 
-Use exactly these columns, in this order:
+### 2.2 Tracker worksheet — v2 32 columns (base 22 + appended 10)
+
+Use the original 22 columns verbatim in their existing positions, then append these 10 columns. Do not reorder, rewrite, or clear columns 1–22.
 
 | # | Column | Purpose and rules |
 |---|---|---|
@@ -68,12 +70,22 @@ Use exactly these columns, in this order:
 | 20 | Research Sources | Links supporting the company research and other claims. |
 | 21 | Application Status | User-managed. One of: `Not Reviewed`, `Interested`, `To Apply`, `Applied`, `Interview`, `Rejected`, `Offer`, `Withdrawn`, `On Hold`. New rows default to `Not Reviewed`. JobQuest must never automatically change or overwrite this field. |
 | 22 | Notes | User-managed. JobQuest must never automatically change or overwrite this field. New rows are blank. |
+| 23 | Record Source | `JobQuest` for new/current records; `Legacy` for preserved historical rows. Identifies how the row was created/migrated. |
+| 24 | Screening Outcome | Authoritative screening outcome: `Retain` (L1 PASSED plus L2 Pass), `Exclude` (L1 HARD_EXCLUDED or completed L2 Exclude), `Defer` (completed L2 Defer), or `Not Evaluated` (L1 NOT_EVALUATED or L2 pending/not started/failed/interrupted/invalid). A failed or incomplete L2 must never be written as completed `Defer` or `Retain`. |
+| 25 | Screening Note | Human-readable reason, rule ID, or processing explanation. Historical sentinel: `Unknown`. |
+| 26 | Technical Alignment | Display summary of the authoritative final technical-alignment dimension. Historical sentinel: `Not Evaluated`. |
+| 27 | Experience Eligibility | Display summary of the authoritative final experience-eligibility dimension. Historical sentinel: `Not Evaluated`. |
+| 28 | Overall Suitability | Authoritative assessment field. Use this for reports and filters; if column 14 differs, column 28 wins and the mismatch is logged. Historical sentinel: `Not Evaluated`. |
+| 29 | Experience Flexibility | Display summary of authoritative employer-flexibility/equivalent-experience acceptance. Historical sentinel: `Not Established`. |
+| 30 | Recommendation | Final-only recommendation: `Recommended`, `Further Review`, `Not Recommended`, or `Not Established` before a final recommendation. Historical sentinel: `Not Established`. |
+| 31 | Employer Attribution | Display/structured summary of employer attribution. Historical sentinel: `Unknown`. |
+| 32 | Evaluation Status | Governs preliminary versus final authority: `Preliminary`, `Final`, or `Not Evaluated`. A pending or blocked final does not become authoritative; the preliminary remains labeled `Preliminary`. Historical sentinel: `Not Evaluated`. |
 
 The three URL fields must remain core fields. Do not make them optional configuration toggles.
 
-### 2.3 Run History worksheet — 20 columns
+### 2.3 Run History worksheet — v2 24 columns (base 20 + appended 4)
 
-Use exactly these columns, in this order:
+Use the original 20 columns verbatim in their existing positions, then append these four columns. Do not reorder, rewrite, or clear columns 1–20.
 
 | # | Column | Purpose and rules |
 |---|---|---|
@@ -94,9 +106,13 @@ Use exactly these columns, in this order:
 | 15 | New Opportunities | Number appended as new Tracker rows. |
 | 16 | Previously Known Opportunities | Number matched to existing Tracker rows and updated rather than appended. |
 | 17 | Google Sheets Status | Result of the tracker write/reporting operation. |
-| 18 | Gmail Status | Informational only. For this implementation, record `Out of scope`. Do not enable Gmail or send email. |
+| 18 | Gmail Status | Separate from Google Sheets status. Record `Disabled` when Gmail is unconfigured or disabled; reserve `Out of scope` only for functionality genuinely outside the approved product scope. When enabled and authorized, record the actual send state (`Sent`, `Uncertain`, `Denied`, or `Disabled after third report`). Never use Sheets sync success as Gmail status. |
 | 19 | Errors and Limitations | Actual errors, partial failures, access limitations, and unresolved ambiguities. |
 | 20 | Run Summary | Human-readable summary of the execution. |
+| 21 | Record State | `Current v2` for new/current records; `Legacy v1` for preserved historical rows. Identifies how the row was created/migrated. |
+| 22 | Coverage Summary | Authoritative coverage/reconciliation summary: raw listings, confirmed opportunities, missing L1/L2, missing decisions, material unresolved identity, and pending mandatory work. Historical sentinel: `Unknown`. |
+| 23 | Screening Counts | Authoritative counts of `Retain`, `Exclude`, `Defer`, and `Not Evaluated` for the run/confirmed population. Historical sentinel: `Unknown`. |
+| 24 | Recommendation Counts | Authoritative counts of `Recommended`, `Further Review`, `Not Recommended`, and `Not Established`. Historical sentinel: `Unknown`. |
 
 Run History is append-only. The complete `sync` workflow must append one new Run History record to the existing `Run History` worksheet, including unsuccessful or partially completed runs where possible; standalone `upsert` is lower-level and does not append a Run History record, while `run-history` explicitly appends a supplied record. The `Run Date` column is populated automatically with the run start date and time in `YYYY-MM-DD HH:MM:SS` (Asia/Kolkata) for successful, partial, and failed records the script writes. If the spreadsheet is not reachable, the script cannot write a record and reports that failure; a normal run never creates a new spreadsheet or a replacement worksheet. Do not update or delete prior Run History records.
 
@@ -128,7 +144,7 @@ When JobQuest rediscovers an existing opportunity:
 
 Use a reliable matching strategy:
 
-1. Original source posting ID, where available. Because the fixed 22-column schema has no separate posting-ID column, preserve any source posting ID within `Job Source(s)` and use it as a supporting match key.
+1. Original source posting ID, where available. Because the base 22-column schema (including the appended v2 columns) has no separate posting-ID column, preserve any source posting ID within `Job Source(s)` and use it as a supporting match key.
 2. Canonical original job posting URL.
 3. Supporting comparison of company, job title, and location.
 
@@ -184,14 +200,16 @@ Keep the design functional and readable. Avoid excessive formatting or unnecessa
 
 ### 2.7 Synchronization script
 
-The repository includes `scripts/jobquest_sheets.py`. It reuses the existing Google Workspace skill's `google_api` module for authentication and the Sheets API client. It does not create a separate integration or install dependencies.
+The repository includes `scripts/jobquest_sheets.py`. It uses JobQuest's own Google Workspace OAuth integration (`scripts/google_workspace.py`) and the Sheets API client. It does not read a downloaded client-secret JSON or a token/client secret from a globally modified Hermes Google Workspace setup and does not create a separate authentication module.
 
-Run it with the existing managed Hermes Python environment:
+Run it with a Python environment that provides JobQuest and the Google auth/API client libraries:
 
 ```text
-/home/pranav/.hermes/installs/95609870ca52568a/environments/f9dfb6b0c890440c8a4a797aabb3a668/venv/bin/python scripts/jobquest_sheets.py verify --expect-empty
-/home/pranav/.hermes/installs/95609870ca52568a/environments/f9dfb6b0c890440c8a4a797aabb3a668/venv/bin/python scripts/jobquest_sheets.py sync opportunities.json run_record.json
+uv run python scripts/jobquest_sheets.py verify --expect-empty
+uv run python scripts/jobquest_sheets.py sync opportunities.json run_record.json
 ```
+
+Google authentication itself is not validated offline. If the project-owned credentials/token configuration is missing or invalid, the script fails closed instead of falling back to global credentials.
 
 `init` writes the approved headers and applies usability settings to an existing spreadsheet; it never creates one. `verify` is read-only. `sync` is the complete workflow: it upserts opportunities and then appends one Run History record; `upsert` is a lower-level operation that does not append a Run History record, and `run-history` explicitly appends a supplied record. Both complete commands capture the run start time automatically in `Run Date` as `YYYY-MM-DD HH:MM:SS` in Asia/Kolkata, including for `Partial` and `Failed` records. `--dry-run` prints the planned Run History record, including that timestamp and accurate new/duplicate counts, without writing. Use `--dry-run` first when available. The lower-level `upsert` and explicit `run-history` commands remain available when the two operations need separate control.
 
@@ -258,7 +276,7 @@ For an existing row, the script matches on `job_id` when present, and also accep
   "insufficient_information": 0,
   "excluded_by_role_profile": 0,
   "jobs_recommended": 1,
-  "gmail_status": "Out of scope",
+  "gmail_status": "Disabled",
   "errors_and_limitations": "",
   "run_summary": "Discovery and evaluation completed; 1 job discovered."
 }
@@ -279,7 +297,7 @@ Operator-supplied fields are normally preserved:
 | `insufficient_information` | Operator metadata; retained. |
 | `excluded_by_role_profile` | Operator metadata; retained. |
 | `jobs_recommended` | Operator metadata; retained. |
-| `gmail_status` | Operator metadata; defaults to `Out of scope` when missing. |
+| `gmail_status` | Operator metadata; defaults to `Disabled` when missing. |
 | `errors_and_limitations` | Operator text; the script appends duplicate, ambiguous, error, validation, and URL-discrepancy notes. |
 | `run_summary` | Operator text; if missing or empty, the script generates a tracker summary. A failed Run History append adds its failure note. |
 | `run_id` | Optional; generated from the current UTC time if missing. It is used as the Run History run ID and, when an append fails, as the guard against writing a duplicate record. |
@@ -305,21 +323,26 @@ A complete run that has URL discrepancies still has both new and previously know
 
 ## 3. Gmail reporting
 
-Gmail is an optional reporting channel for curated opportunity reports. It is not a routine or automatic output of a JobQuest run, and it is not enabled by the absence of a setting. For the current implementation, Gmail remains out of scope and is not configured.
+Gmail is an optional reporting channel for curated opportunity reports. It is not a routine or automatic output of a JobQuest run, and it is not enabled by the absence of a setting. The offline implementation in `scripts/gmail.py` exists; repository default is disabled and fail-closed, with no Gmail credentials, live connection, or sending bundled in the repository. Optional Gmail configuration and authorization are separate, operator-maintained settings; local runtime/pilot state is maintained independently and may differ from the repository default.
 
-Gmail is unconfigured until the required settings and authorisation are supplied. To use it in the future, the configuration must supply an enabled state, a recipient, and an observation arrangement, and the candidate must authorise Gmail for the particular run.
+Approval 5 — Gmail Pilot policy:
 
-A configured observation period governs how and when Gmail may be used once it is active. It is not permission to send a Gmail report on every routine run. After the observation period, Gmail remains off unless the candidate explicitly re-authorises it.
+1. Pilot period: the first 3 live JobQuest runs.
+2. Recipient: the single approved recipient only, configured via `JOBQUEST_GMAIL_APPROVED_RECIPIENT` and validated when sending is enabled. No aliases, CC/BCC, or alternate recipients.
+3. Authorization: one authorization covering a maximum of 3 reports and 3 live pilot attempts.
+4. Frequency: maximum one report per live run. A live attempt consumes its attempt slot even when denied, rejected, or uncertain; a confirmed or reconciled report consumes the report slot.
+5. Before each send, validate the pinned authenticated sender against the configured expected account, the recipient, run status, checklist/content policy, remaining authorization, and pilot-run position. Require read-back capability and reconcile by send ID/run ID/report hash; missing or mismatched correlation is uncertain, never confirmed.
+6. Do not send reports for `Failed` runs or reports containing unexpected or sensitive information without review.
+7. The third live attempt permanently exhausts the pilot and disables Gmail sending, including when that attempt is denied; a fourth attempt is rejected before sending and does not consume another attempt. After the third confirmed/reconciled report, Gmail sending is also disabled. Retain implementation and configuration for future reactivation.
+8. Google Sheets remains the primary opportunity tracker.
 
-Gmail reporting must:
+If fewer than 3 reports and 3 live attempts are used within the pilot period, Gmail remains bounded by both caps and any further send requires explicit review; the pilot does not expand. Dry runs consume neither count. Reactivation requires explicit candidate authorization and a new bounded authorization.
 
 - Include only curated opportunity recommendations and relevant session findings.
-- Avoid sending raw discovery dumps or unfiltered listings.
-- Use the authorised reporting recipient once supplied.
-- Include a clickable direct job posting URL for every recommended opportunity, with its URL verification status; if the URL is unavailable or expired, state that explicitly rather than linking to a search-results page.
-- Be explicitly requested and authorised for the run in which it is sent.
-- Respect any Gmail reporting enabled/disabled setting once supplied.
+- Avoid raw discovery dumps or unfiltered listings.
+- Include a clickable direct job posting URL for every recommended opportunity, with its URL verification status; if unavailable or expired, state that explicitly rather than linking to a search-results page.
 - Never send applications, recruiter messages, employer enquiries, or unrelated emails.
+- Record Gmail status in Run History separately from Google Sheets status; a successful Sheets sync is not Gmail success.
 
 Google Sheets remains the primary opportunity tracker regardless of whether Gmail reporting is enabled.
 
@@ -447,4 +470,4 @@ Where available, report:
 
 Do not confuse the number of discovered listings with the number of qualifying recommendations. A session with zero recommendations is a valid outcome and must be reported honestly.
 
-Present the session summary as part of the JobQuest session results. When Gmail reporting is disabled or out of scope, retain the summary in the session output; do not make Gmail a prerequisite for session reporting.
+Present the session summary as part of the JobQuest session results. When Gmail reporting is disabled, unauthorized, or after the third pilot report, retain the summary in the session output; do not make Gmail a prerequisite for session reporting.

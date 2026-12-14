@@ -1,0 +1,64 @@
+schema_version: 1
+references:
+- id: SKILL
+  path: .agents/skills/jobquest/SKILL.md
+  hash: 2b66ab46d2e0b0ce455250240d3eb9516640560de3aab8c63bc3c99c5a50aace
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  - verification
+  - reporting
+  mandatory: true
+- id: job-evaluation
+  path: .agents/skills/jobquest/references/job-evaluation.md
+  hash: d0fd79fd55c2a84eb5d9136d7fe981bf26740b8e0580551019b42a8fb29057b5
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  mandatory: true
+- id: reporting
+  path: .agents/skills/jobquest/references/reporting.md
+  hash: 81e5966977bb7b3a03ee370a91b7ca6f6e7744b71c5ac784839fa18ba3ab7f69
+  stages:
+  - verification
+  - reporting
+  mandatory: true
+- id: employer-research
+  path: .agents/skills/jobquest/references/employer-research.md
+  hash: 10c3d892e48783ace4bcc8b04407ca16a218481a20ad026d4bce874de4eedb9a
+  stages:
+  - verification
+  - final
+  mandatory: true
+- id: discovery-workflow
+  path: .agents/skills/jobquest/references/discovery-workflow.md
+  hash: 66927ee75cc28ae97fc3b8b85133a281eba0aa0b0cea4731140af3f088240618
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  mandatory: true
+- id: safety-and-approvals
+  path: .agents/skills/jobquest/references/safety-and-approvals.md
+  hash: f02d7ee3dc5d20012f6e4d954ca52c646dffc4e8a31221d46ffdd09e94c80ee6
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  - verification
+  mandatory: true
+- id: configuration
+  path: .agents/skills/jobquest/references/configuration.md
+  hash: 236160925aa3e37e8ae484df3177701c076e91295ae5299390343217829d0f6d
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  mandatory: false
