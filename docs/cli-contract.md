@@ -187,14 +187,19 @@ Provider credentials are obtained from the Python runtime's configured environme
 
 Currently supported environment variables include:
 
-| Provider | Environment variable |
+| Provider | Environment variable(s) |
 |---|---|
 | Jooble | `JOOBLE_API_KEY` |
-| Apify | `APIFY_API_TOKEN` |
+| Adzuna | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` |
+| Apify (Naukri and Indeed Actors) | `APIFY_API_TOKEN` |
 
 Credentials must never be supplied by Hermes in the JSON request payload.
 
 Missing credentials or provider-specific failures must be represented through the discovery result rather than exposing secrets.
+
+### Environment loading
+
+The JSON CLI calls `_load_project_env()` before reading its request from stdin. The loader sets only keys that are not already present in the process environment, so process environment variables take precedence over `.env` values. Provider credentials can therefore be supplied through either the process environment or the private project `.env`; they are never supplied by Hermes in the JSON request payload. A missing `.env` is not an error.
 
 ## Discovery result
 
