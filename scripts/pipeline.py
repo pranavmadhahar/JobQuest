@@ -1519,6 +1519,9 @@ def _run_pipeline_impl(
     )
     checklist = run_checklist(checklist_inputs)
     failures = [item["check_id"] for item in checklist if item["status"] != "pass"]
+    # Populate the checklist failures before deriving status so the final
+    # status reflects the completed accounting, not an empty pre-checklist.
+    checklist_inputs.checklist_failures = failures
     status = derive_run_status(checklist_inputs)
     stages["reporting"] = "completed"
 
