@@ -1,14 +1,16 @@
 # JobQuest V1 Implementation Plan — Consolidated Authoritative Plan
 
-**Status:** Implementation-planning draft for review and approval. This document consolidates the approved V1 design and existing repository architecture into one implementation plan. It is not an implementation authorization, migration authorization, external-service authorization, or Gmail send authorization.
+**Status:** This is the frozen design baseline, approved on 2026-12-10. It is design-only; implementation was not authorized at freeze and proceeded under C1–C11. This is a historical/proposed design snapshot, not a current status, operational-configuration, or live-verification record. It is not an implementation authorization, migration authorization, external-service authorization, or Gmail send authorization. Current implementation status is maintained in `docs/jobquest-v1-implementation-status.md`.
 
-**Approval basis:** Approvals 1–5 are recorded as APPROVED in `docs/jobquest-v1-design-addendum.md` §6 and `docs/jobquest-v1-final-design-corrections.md`, with Approval 4 detailed in `docs/jobquest-v1-approval-4-proposal.md`. Approval 5 — Gmail Pilot — was recorded on 2026-12-10 and approves the pilot design and policy only. All five design approvals are recorded; no approval items remain.
+**Product scope:** JobQuest is a narrow, on-demand, single-candidate personal job-search assistant. It is not a 24/7 service, general-purpose production framework, multi-tenant platform, or application/contact management system.
 
-**Authority and precedence:** The text of the five approvals controls. This plan restates them without weakening them. Where this plan and an approval differ, the approval controls and this plan is wrong. Where an approval is silent, the approved addendum, corrections, Approval 4 proposal, blueprint, and established V1 defaults control. Descriptive SKILL.md and reference documents must be aligned to the approvals; they do not override them. Any unresolved conflict is escalated for review rather than silently resolved.
+**Approval basis:** Approvals 1–5 are recorded as APPROVED in this plan's approval record at §15.3. Approval 5 — Gmail Pilot — was recorded on 2026-12-10 and approves the pilot design and policy only. All five design approvals are recorded; no approval items remain.
+
+**Authority and precedence:** The text of the five approvals controls. This plan restates them without weakening them. Where this plan and an approval differ, the approval controls and this plan is wrong. Where an approval is silent, the approval record at §15.3 and established V1 defaults control; the design-history record is superseded where it conflicts with the approvals. Descriptive SKILL.md and reference documents must be aligned to the approvals; they do not override them. Any unresolved conflict is escalated for review rather than silently resolved.
 
 **Scope:** Local, single-candidate V1. Existing Python CLI/plugin orchestration, existing discovery planner and adapters, PostgreSQL as the system of record, and the existing Google Sheets tracker. No third worksheet, multi-tenant platform, automated applications, recruiter/employer contact, resume modification, advanced analytics, real-time continuous scraping, or access-restriction bypass.
 
-**Current state:** No implementation, migration, database object, provider call, LLM call, URL check, employer research, Sheets write, Gmail configuration change, or email send was performed to create this plan. The existing uncommitted `_load_project_env` change in `scripts/jobquest_cli.py` remains exactly as found.
+**Current state:** This is a historical/proposed design snapshot authored before the C1–C11 implementation commits. No implementation, migration, database object, provider call, LLM call, URL check, employer research, Sheets write, Gmail configuration change, or email send was performed in order to create this plan. At authoring time the `_load_project_env` change in `scripts/jobquest_cli.py` was uncommitted; it was committed in `0a64dcb` on 2026-12-15. The C1–C11 implementation commits are local and unpushed; the C12 cleanup is a separate follow-up commit. Current implementation status is in `docs/jobquest-v1-implementation-status.md`; this plan is not a current status or authorization record.
 
 **Revision note — design-frozen documentation (2026-12-10):** This is the design-frozen revision. It records the final correction pass, the five resolved design decisions, and the formal DESIGN FREEZE sign-off. The approved plan, the five recorded design approvals, and the resolved decisions form the frozen V1 design baseline. The 32/24 schema, scope, and authorization gates are unchanged. This is design approval only; implementation remains unauthorized.
 
@@ -31,10 +33,10 @@ The existing provider adapters and adaptive planner remain the discovery boundar
 | Adaptive search planner | Generate initial and expansion search tasks from configuration. It does not execute searches. | Existing, unchanged. |
 | Source adapters (Jooble, Naukri, Indeed, Adzuna, and existing contracts) | Execute permitted provider tasks, return normalized records and execution/error metadata, respect quotas and access limits. | Existing; unchanged unless a demonstrated dependency requires a contract-compatible change. |
 | Discovery orchestrator | Collect and deduplicate task results; build observations; preserve partial/failed/blocked work. | Existing; optional persistence callback only. |
-| PostgreSQL | System of record for raw listings, confirmed opportunities, sources, identity reviews, screening results, final decisions, evaluations, evidence, research, URL verification, LLM calls, runs, checklist results, audit history, and migrations. | Proposed. |
+| PostgreSQL | System of record for raw listings, confirmed opportunities, sources, identity reviews, screening results, final decisions, evaluations, evidence, research, URL verification, LLM calls, runs, checklist results, audit history, and migrations. | Implemented in code; offline-tested; operationally configured (DB/migrations applied 2026-12-14); live repository/ledger/pipeline runtime not verified. |
 | Google Sheets | Human-facing Tracker and append-only Run History. Additive v2 schema. Primary opportunity tracker. | Existing base 22/20; approved additive v2 32/24. |
-| Gmail | Optional curated pilot reports to the single approved recipient, with separate caps of 3 live attempts and 3 confirmed/reconciled reports, read-back reconciliation, and auto-disable after the third attempt or third report. | Implemented offline; not configured/live; policy only under Approval 5. |
-| Reference pack / context builder | Validate and read actual SKILL.md/reference content; assemble stage-specific packets; hash versions; fail closed on missing mandatory content. | Proposed. |
+| Gmail | Optional curated pilot reports to the single approved recipient, with separate caps of 3 live attempts and 3 confirmed/reconciled reports, read-back reconciliation, and auto-disable after the third attempt or third report. | Implemented offline; repository default disabled/fail-closed; local runtime state separate and may show prior pilot activity (delivery unverified); live sending not authorized. |
+| Reference pack / context builder | Validate and read actual SKILL.md/reference content; assemble stage-specific packets; hash versions; fail closed on missing mandatory content. | Implemented in code; offline-tested with injected transports; live Hermes proxy invocation not verified during this closure. |
 
 ### 1.3 Existing versus proposed
 
@@ -46,7 +48,7 @@ The existing provider adapters and adaptive planner remain the discovery boundar
 - `scripts/jobquest_sheets.py` with the base 22 Tracker headers, base 20 Run History headers, URL preservation, candidate-managed field protection, upsert/update semantics, Run History append behavior, dry-run, verification, and formatting/validation logic.
 - Hermes plugin discovery tools (`jobquest_search`, `jobquest_resume`, `jobquest_expand`) and plugin state for execution state/observations during transition.
 - Local configuration files and tests for planning, adapters, provider quota/HTTP, CLI, plugin tools, and Sheets persistence.
-- An uncommitted `_load_project_env` change in `scripts/jobquest_cli.py`; it must remain exactly as found.
+- An `_load_project_env` change in `scripts/jobquest_cli.py`; at authoring time it was uncommitted and had to remain exactly as found. It was committed in `0a64dcb` on 2026-12-15; preserve its content exactly.
 
 **Must be built**
 
@@ -67,11 +69,11 @@ The existing provider adapters and adaptive planner remain the discovery boundar
 - Existing CLI operations, envelope, exit codes, and error behavior; additive operations only.
 - Existing plugin discovery tools and PluginState usage for execution state/observations during transition.
 - Base 22/20 Sheets headers, their order, user-managed fields, URL preservation, ambiguous matching, dry-run, and Run History append semantics.
-- The uncommitted `_load_project_env` change exactly.
+- The `_load_project_env` change exactly (committed in `0a64dcb`; it was uncommitted at authoring time).
 
 ### 1.4 Hermes/CLI boundary
 
-Python writes database rows and Sheets rows. Hermes reasons and makes contextual decisions through structured LLM calls. The pipeline controller owns run state and external-operation intents. Hermes must not directly modify the database or Sheets, and must not bypass validation, recovery, or authorization gates. A Hermes tool or CLI operation may invoke the Python pipeline; the preferred implementation is deterministic CLI/tool calls with structured JSON results, not free-form writes.
+Python writes database rows and Sheets rows, orchestrates stages, builds the reference pack, and validates/persists L2/evaluation. Hermes supplies contextual reasoning through the configured proxy/invocation interface and, for discovery, the plugin tools. The Hermes plugin exposes discovery/CLI operations only; it does not expose a full pipeline tool. The pipeline controller owns run state and external-operation intents. Hermes must not directly modify the database or Sheets, and must not bypass validation, recovery, or authorization gates. A Hermes tool or CLI operation may invoke the Python pipeline; the preferred implementation is deterministic CLI/tool calls with structured JSON results, not free-form writes.
 
 ### 1.5 Key architectural invariants
 
@@ -79,7 +81,7 @@ Python writes database rows and Sheets rows. Hermes reasons and makes contextual
 - Only `Retain` opportunities proceed to detailed evaluation.
 - Research and URL verification are triggered or required, not performed indiscriminately.
 - Ranking uses final persisted assessments only.
-- No numerical scores, weights, quotas, or hidden cutoffs.
+- No ranking/recommendation scores, weights, quotas, or hidden cutoffs. Operational Gmail caps (3 reports/3 live attempts, first 3 live runs) are separate and are not ranking quotas.
 - No third worksheet.
 - Gmail remains off until separately authorized, and remains capped at three live attempts and three confirmed/reconciled reports under Approval 5.
 - The existing single-candidate local architecture is preserved; no queue, event bus, distributed transaction, or enterprise platform.
@@ -90,7 +92,7 @@ Python writes database rows and Sheets rows. Hermes reasons and makes contextual
 
 ### 2.1 PostgreSQL as the system of record
 
-The design uses PostgreSQL 17.12, detected and accepting connections in the environment, with no role or database created. For implementation, use an isolated local database/role created only under separate authorization. Do not use SQLite for production or end-to-end pipeline testing. If SQLite is retained, limit it to isolated pure-function unit tests and do not substitute it for PostgreSQL-specific constraints, partial indexes, JSONB behavior, or integration tests.
+The design uses PostgreSQL 17.12, detected and accepting connections in the environment. At authoring time no role or database was created; later, a dedicated jobquest role/database were provisioned and migrations 0001–0003 were applied and schema-verified on 2026-12-14, while live repository/ledger/pipeline runtime remains unverified. For implementation, use an isolated local database/role created only under separate authorization. Do not use SQLite for production or end-to-end pipeline testing; JSON is the explicit offline mode, while SQLite is limited to isolated pure-function unit tests and must not substitute for PostgreSQL-specific constraints, partial indexes, JSONB behavior, or integration tests.
 
 Connection and transaction rules:
 
@@ -113,7 +115,7 @@ Connection and transaction rules:
 | `identity_reviews` | Ambiguous/unidentified review records. | `review_id` PK; raw listing; nullable candidate opportunity; reason; status open/resolved/rejected; timestamps; resolution evidence. |
 | `screening_l1_results` | Deterministic L1 results. | One current result per opportunity/candidate/policy; `PASSED`, `HARD_EXCLUDED`, or `NOT_EVALUATED`; rule code/version; evidence; confidence; superseded link. |
 | `screening_l2_results` | Contextual L2 results. | Only when L1 is `PASSED`; one current result; stage outcome `RETAIN`, `EXCLUDE`, `DEFER`, or `NOT_EVALUATED`; exclusion rule/evidence/reason codes; dimension assessments; LLM/model/prompt/input/output hashes; superseded link. |
-| `screening_decisions` | Exactly one current final screening decision per opportunity/candidate/policy. | Final outcome `RETAIN`, `EXCLUDE`, `DEFER`, or `NOT_EVALUATED`; references to current L1/L2; derivation rule/evidence; reason codes; confidence; superseded link. Check constraints enforce L1/L2/final consistency. |
+| `screening_decisions` | Exactly one current final screening decision per opportunity/candidate/policy. | Final outcome `RETAIN`, `EXCLUDE`, `DEFER`, or `NOT_EVALUATED`; references to current L1/L2; derivation rule/evidence; reason codes; confidence; superseded link. Value checks and partial unique indexes enforce domain values and one-current-per-scope; cross-table L1/L2/final consistency is enforced in transactional pipeline logic/repository, not DB constraints. |
 | `detailed_evaluations` | Preliminary and final evaluations. | Stage `PRELIMINARY`/`FINAL`; version; current/final/finalization status; supersedes link; dimensions; recommendation/confidence/evidence/gaps; professional/project summaries; LLM/reference/research/verification versions; status. One current preliminary and one current final per scope. |
 | `evaluation_dimensions` | Independent dimension records. | `evaluation_id` + dimension name; category, rationale, evidence, confidence. Preserves Strong technical alignment not implying Strong overall suitability. |
 | `employers` / `opportunity_employers` | Actual hiring employer and attribution. | Entity type direct employer, recruitment agency, job-board publisher, end client, or unknown; evidence; primary role. |
@@ -131,7 +133,7 @@ Optional batch/queue tables are not required for a synchronous single-user pipel
 ### 2.3 Integrity and coverage rules
 
 - Partial unique indexes enforce one current L1, one current L2, and one current final decision per opportunity/candidate/policy. Historical/superseded rows remain.
-- L2 insertion/update is rejected if L1 is not `PASSED`.
+- Pipeline/repository rejects L2 insertion/update when L1 is not `PASSED`; there is no DB trigger.
 - Final decision derivation:
   - L1 `HARD_EXCLUDED` → final `EXCLUDE`, no L2.
   - L1 `NOT_EVALUATED` → final `NOT_EVALUATED`, no L2, with a processing reason.
@@ -160,7 +162,7 @@ Historical populations are different measures and must not be conflated:
 | 1,138 legacy unique listings | Old deduplication output. | Not a verified opportunity count. Use as legacy metadata for reconciliation only if the source/export is verified; otherwise it remains an unverified design reference. Report merges/splits, ambiguous, unidentified, unresolved, and unclassified records when reconciliation is executable. |
 | 119 plugin tasks | Discovery execution tasks. | Referenced by the design; not verified available in the inspected repository. Execution/observation history, not raw listings or confirmed opportunities. Preserve or migrate only with an explicit approved process and backup. |
 | 68 observations | Discovery observations. | Referenced by the design; not verified available in the inspected repository. Adaptive planning evidence, not raw listings. |
-| 30 Tracker rows | Existing Sheets evaluation/reporting records. | Documented as 30 rows; not inspected or reconciled by this plan. Remain Sheets-only. Do not ingest as raw listings or confirmed opportunities. If a new opportunity matches one, use exact Job ID, canonical URL, or source posting ID only; fuzzy title/company/location is a review flag, not an automatic merge. Manual explicit link; no auto-merge or delete. |
+| 30 Tracker rows | Existing Sheets evaluation/reporting records. | Documented as 30 rows; not inspected or reconciled by this plan; the implementation status records a read-only 2026-12-10/11 audit, and historical evaluation integrity is not independently verified. Remain Sheets-only. Do not ingest as raw listings or confirmed opportunities. If a new opportunity matches one, use exact Job ID, canonical URL, or source posting ID only; fuzzy title/company/location is a review flag, not an automatic merge. Manual explicit link; no auto-merge or delete. |
 
 **Evidence status for historical raw records:** The 1,360/1,138/119/68 figures appear in the design documents, but tracked files, the working tree, and inspected git history contain no backup/export/plugin-state fixture or raw-record export. The source relationships (which raw record maps to which source ID, URL, task, batch, or opportunity) are therefore unverified. The 30 Tracker rows are also not inspected. No historical ingestion or reconciliation can be claimed until a verified export/backup, source manifest, and separate authorization are available. Do not treat the counts as available data or imply that ingestion can proceed.
 
@@ -554,12 +556,16 @@ Existing columns 1–20 are retained verbatim in their existing positions. Appen
 Duplicate-concept rules:
 
 - 14 Suitability is not a strict one-to-one mirror of 28 Overall Suitability. The legacy taxonomy has four values; the new matrix has five. 28 is authoritative. For historical rows, 14 is preserved and 28 is `Not Evaluated`; no remap. For new rows, 14 is optional and final-only; 28 is authoritative. If both are populated and differ, 28 wins, 14 is corrected in a controlled sync, and the mismatch is logged. Reports and filters must use 28.
+
+Implementation note: the projection must stage-guard column 14 and log 14-vs-28 mismatches. If the current builder populates 14 from a preliminary suitability without a finalization check, that is a gap to implement or verify; the current recorded behavior does not establish the final-only guard.
 - 15 Confidence is separate from suitability. High confidence does not imply higher suitability, and low confidence does not imply lower suitability. Evaluation Status determines whether confidence is preliminary or final.
 - 16–18 are explanatory summaries. They do not replace 26–29 for logic. Structured categories remain authoritative; text supports explanation/audit.
 - 19–20 are research narrative/sources. They support 31 Employer Attribution but do not replace it. Research completion does not by itself establish employer flexibility.
 - 29 Experience Flexibility is derived only from experience-alternatives evidence. Employer-flexibility evidence remains in PostgreSQL and is not conflated with 29.
 - 24 Screening Outcome and 30 Recommendation are separate. A `Retain` screening outcome is not a recommendation. 30 is populated only when a final recommendation exists.
 - 32 Evaluation Status governs whether values in 15, 16–19, 26–29, and 31 are preliminary or final. A preliminary value must never be presented as final.
+
+Implementation status: the crosswalk above is the approved schema authority. Actual database/table implementation must be verified against the applied migrations; this plan records implementation status separately and does not assert that every projection guard or runtime path is implemented.
 
 ### 8.5 Screening mapping and recommendation handling
 
@@ -647,7 +653,7 @@ Approval 5 — Gmail Pilot — APPROVED, recorded 2026-12-10, approves the pilot
    live pilot attempts.
 2. Recipient: the single approved recipient only, configured via
    `JOBQUEST_GMAIL_APPROVED_RECIPIENT` and validated when sending is enabled.
-3. Authorization: one authorization covering a maximum of 3 reports and 3 live
+3. Authorization: one bounded authorization covering a maximum of 3 reports and 3 live
    attempts.
 4. Frequency: maximum one report per live run.
 5. Before each send, validate the pinned authenticated sender profile, the
@@ -685,8 +691,9 @@ Gmail remains disabled by default. The approved recipient is read from
 is enabled; otherwise the runner fails closed. No Gmail credentials, live
 connection, OAuth flow, token refresh, or send are configured;
 `config/local/gmail-client-secret.json` and `config/local/gmail-token.json` must
-be supplied by a separately authorized OAuth step before a live pilot. The pilot
-must remain disabled until then.
+be supplied by a separately authorized OAuth step before a live pilot. The repository
+default must remain disabled until then; local runtime state is separate and may
+show prior pilot activity, and this plan predates it.
 
 ### 9.3 Report preparation and send validation
 
@@ -764,7 +771,7 @@ Configuration validation must fail closed on missing/invalid/incompatible requir
 
 ### 10.2 Credentials and `_load_project_env`
 
-Credentials/API keys must come from environment/secret manager or ignored local configuration; never in source, logs, plugin state, or committed files. Rotate if exposed. The existing uncommitted `_load_project_env` change in `scripts/jobquest_cli.py` loads `KEY=VALUE` pairs from the project `.env` into `os.environ` without overriding values already present. It must remain exactly as found. Do not modify it in this planning stage. Database credentials, Gmail credentials, provider credentials, and any secrets must not be placed in CLI payloads, plugin state, logs, or committed files.
+Credentials/API keys must come from environment/secret manager or ignored local configuration; never in source, logs, plugin state, or committed files. Rotate if exposed. The committed (`0a64dcb`) `_load_project_env` change in `scripts/jobquest_cli.py` loads `KEY=VALUE` pairs from the project `.env` into `os.environ` without overriding values already present. It must remain exactly as found. Do not modify it in this planning stage. Database credentials, Gmail credentials, provider credentials, and any secrets must not be placed in CLI payloads, plugin state, logs, or committed files.
 
 ### 10.3 Security and data protection
 
@@ -863,6 +870,8 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 
 ### 12.2 Target components and files
 
+**Status/crosswalk:** This is a pre-implementation target list; many components/modules are now implemented and offline-tested. Actual current modules include `scripts/jobquest_db.py`, `scripts/postgres_ledger.py`, `scripts/reference_pack.py`, `scripts/llm_hermes.py`, `scripts/llm_adapters.py`, `scripts/research_verification_adapters.py`, `scripts/jobquest_run.py`, and `scripts/run_checkpoint.py`; migrations are `migrations/0001_init.sql`, `0002_linked_opportunity_fk.sql`, and `0003_screening_superseded_by_nullable.sql`; the manifest is `references/manifest.yaml`. Use the implementation status for actual paths/test names; the “or” alternatives are design preferences, not both required.
+
 **New components**
 
 - `scripts/jobquest_db.py` or `scripts/db.py`: connection/transactions/health/schema-version/timeouts/advisory run lock.
@@ -877,13 +886,13 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 - `scripts/llm_calls.py` or pipeline call ledger: intent/response persistence, uncertain/interrupted states, reconciliation, retry/approval, cost/tokens.
 - `scripts/pipeline.py` or `pipeline_controller.py`: run state machine, stage checkpoints, idempotency, cache/budget orchestration, coverage reconciliation, checklist orchestration.
 - `scripts/reporting.py` or extensions in `jobquest_sheets.py`: PostgreSQL-to-Sheets projection, schema v2, counts/status derivation, separate Sheets/Gmail validation, checklist read-back.
-- `references.manifest.yaml` alongside existing references: skill/reference versions, hashes, section anchors, stage applicability, mandatory flags.
+- `references/manifest.yaml` alongside existing references: skill/reference versions, hashes, section anchors, stage applicability, mandatory flags.
 - Tests: `test_postgres_persistence.py`, `test_normalization_identity.py`, `test_screening_decision_model.py`, `test_evaluation_preliminary_final.py`, `test_verification_research.py`, `test_reference_loading.py`, `test_llm_context_validation.py`, `test_llm_uncertain_calls.py`, `test_pipeline_resume.py`, `test_reporting_checklist.py`, `test_cost_idempotency.py`.
 
 **Extend/modify existing files**
 
-- `pyproject.toml`: add PostgreSQL driver/dependency (e.g. psycopg) if implementation is authorized; keep existing dependencies/console script/package layout.
-- `scripts/jobquest_cli.py`: additive operations; preserve existing operations/envelope/exit codes/error behavior; preserve `_load_project_env` exactly.
+- `pyproject.toml`: psycopg is already included; verify the dependency/major range and keep existing dependencies/console script/package layout.
+- `scripts/jobquest_cli.py`: additive operations; preserve existing operations/envelope/exit codes/error behavior; preserve the committed `_load_project_env` change exactly (0a64dcb).
 - `scripts/discovery_orchestrator.py`: optional persistence callback for incremental raw-listing writes; keep default in-memory behavior/tests compatible. Do not redesign adapters/planner.
 - `scripts/jobquest_sheets.py`: additive schema v2, header/upgrade policy, new-column projection/validation, counts/status from PostgreSQL, separate Sheets/Gmail validation, checklist integration; preserve base 22/20, user-managed fields, URL preservation, ambiguous matching, dry-run, existing tests where compatible.
 - `plugins/hermes/tools.py`, `schemas.py`, `plugin.yaml`: add reference-pack/tool or pipeline/status/validation tools only if needed; preserve existing tools/CLI bridge. Alternatively Hermes calls the CLI directly.
@@ -891,7 +900,7 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 - `.agents/skills/jobquest/references/*.md`: extend affected files with new L1/L2/final/preliminary-final behavior, exact taxonomies, flexibility/evidence mapping, URL statuses, attribution, reference-version/reevaluation rules, and reporting/checklist changes. Preserve existing requirements/examples unless demonstrably obsolete/contradictory. Clarify the V1 Not Suitable basis so the broad “fundamental mismatch” wording does not enable the deferred route.
 - `config/local/preferences.yaml` and `config/examples/preferences.example.yaml`: add optional database/location/screening/evaluation/research/verification/reporting/Gmail/LLM/reference blocks; preserve existing keys/precedence. Local changes require approval/backup; examples are templates.
 - `config/examples/candidate.example.yaml` and `config/examples/sheets.example.json`: extend only as needed for new optional fields; preserve existing contracts.
-- `scripts/test_persistent_spreadsheet.py`: add/update tests for v2 additive headers, checklist, counts from PostgreSQL, separate validation, 30-row preservation/backfill, preliminary/final distinction. Preserve existing append/update/URL/ambiguous/dry-run/run-history tests.
+- Offline tests (actual names in `tests/`; `scripts/test_persistent_spreadsheet.py` if present): add/update coverage for v2 additive headers, checklist, counts from PostgreSQL, separate validation, 30-row preservation/backfill, preliminary/final distinction. Preserve existing append/update/URL/ambiguous/dry-run/run-history tests.
 - Documentation: `docs/cli-contract.md` (additive operations, preserve v1), `docs/source-adapter-contracts.md` (raw listing vs opportunity/normalization/incremental persistence if needed), and affected references. Do not rewrite unaffected sections.
 
 **Remain untouched unless a demonstrated dependency requires change**
@@ -901,23 +910,23 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 - Existing plugin discovery tools/PluginState usage for execution_state/observations during transition.
 - Existing Sheets sync behavior where compatible (URL preservation, ambiguous matching, user-managed fields, dry-run, Run History append semantics).
 - Existing tests/documentation sections not affected.
-- The uncommitted `_load_project_env` change, exactly.
+- The committed `_load_project_env` change in `scripts/jobquest_cli.py`, exactly (`0a64dcb`; it was uncommitted at authoring time).
 
 ### 12.3 Documentation alignment required
 
-Several descriptive documents are pre-approval or contain broader language. Decision 3 approved this alignment in principle (2026-12-10) as clarification-only documentation work within the implementation scope; it is not a design blocker and does not change approved behavior.
+Several descriptive documents were pre-approval or contained broader language. Decision 3 approved this alignment in principle (2026-12-10) as clarification-only documentation work within the implementation scope; it is not a design blocker and does not change approved behavior.
 
-Review update (2026-12-15): the alignment work in this section was completed as part of the C1–C11 work. The original pre-implementation wording is retained below for historical context, and each bullet states the current document state; these are not open tasks.
+Review update (2026-12-15): the alignment work in this section was completed as part of the C1–C11 work. The original pre-implementation wording is retained below for historical context, and each bullet states the current document state; these are not open tasks. The alignment corrections completed for the retained plan and status documents and did not introduce new product features or additional documentation requirements.
 
 Historical pre-approval language that Gmail was “out of scope” is superseded by the Approval 5 disabled-by-default policy; `Out of scope` remains reserved for functionality genuinely outside the approved product scope.
 
 - `.agents/skills/jobquest/SKILL.md` originally said the fixed 22/20 schemas and that Gmail is out of scope for this implementation. The current file reflects the approved additive 32/24 schemas for new or explicitly approved workbooks and the limited Gmail disabled-by-default pilot, with the production workbook still base 22/20.
 - `.agents/skills/jobquest/references/reporting.md` originally described 22/20 columns and Gmail out of scope. The current file reflects the approved 32/24 additive schemas, sentinels, field ownership, and separate Sheets/Gmail validation, with `Disabled` Gmail status recorded separately.
 - `job-evaluation.md` originally defined Not Suitable broadly, including “available evidence establishes a fundamental mismatch” or “otherwise substantially conflicts.” Approval 2 defers the independent fundamental-mismatch/substantial-conflict route for V1 unless the reference defines sufficiently explicit criteria. The current reference states the conclusive mandatory eligibility-barrier override as the primary route and explicitly defers the broader route, so the approval controls.
-- `docs/design-revision-blueprint.md` §15 originally listed approvals and Gmail pilot details as open and proposed a 39/30-column schema. Approval 4 supersedes the 39/30 proposal with 32/24; Approval 5 supersedes the Gmail open item. The current §15 records Approvals 1–5 as resolved/closed, including the 32/24 schema and the Gmail pilot policy; it is design history, not a current approval list, and no 39/30 proposal remains in the blueprint.
-- The blueprint's data model and phases remain useful, but the plan uses the approved 32/24 schema and the resolved approvals.
+- The historical design record's §15 originally listed approvals and Gmail pilot details as open and proposed a 39/30-column schema. Approval 4 supersedes the 39/30 proposal with 32/24; Approval 5 supersedes the Gmail open item. The retained plan's §15.3 records Approvals 1–5 as resolved/closed, including the 32/24 schema and the Gmail pilot policy; it is the approval record, not a separate historical approval list, and no 39/30 proposal remains.
+- The historical design record's data model and phases remain useful, but the plan uses the approved 32/24 schema and the resolved approvals.
 
-These are documentation alignment tasks, not new features. They were approved in principle for the implementation phase under change control, with tests checking that behavior matches the approvals.
+All items in this section are completed; there is no remaining documentation-alignment task. These are documentation alignment corrections, not new features or additional documentation requirements. They were approved in principle for the implementation phase under change control, with tests checking that behavior matches the approvals.
 
 ### 12.4 Acceptance criteria
 
@@ -942,7 +951,7 @@ The design documents reference 119 plugin tasks, 1,360 Jooble raw records, 1,138
 
 If a verified export/backup and source manifest are supplied under separate authorization, use isolated temporary copies and do not modify live. If they are not available, use synthetic/anonymized fixtures and record that historical reconciliation is not executable. Treat 1,138 as legacy, not verified, and do not infer the 30 or 1,138 populations. Include synthetic cases: URL variants, same source ID, same title/company/location with different description, ambiguous near-duplicate, missing company/location, unclear remote/onsite, relocation, higher experience, Senior/Lead/Architect, missing technology, professional-only vs project-only, mandatory professional employment with/without accepted alternatives, unclear alternatives, contrary flexibility, invalid LLM output, duplicate decisions, missing reasons, checklist failure, blocked URL/CAPTCHA, uncertain LLM/external calls, reference missing/changed.
 
-Use deterministic fake LLM with scripted responses; fake Sheets/HTTP. Isolated PostgreSQL test databases from migrations; pure unit tests without DB where possible. No network/external calls/real Sheets/Gmail writes/live checks. Run with cache/bytecode writes disabled when the workspace must remain unchanged. Record the baseline test collection before implementation; the design documents cite 433 existing tests, but the exact baseline should be confirmed with the project's test runner.
+Use deterministic fake LLM with scripted responses; fake Sheets/HTTP. Isolated PostgreSQL test databases from migrations; pure unit tests without DB where possible. No network/external calls/real Sheets/Gmail writes/live checks. Run with cache/bytecode writes disabled when the workspace must remain unchanged. Record the baseline test collection before implementation; 433 is a historical design figure, while the current recorded result is 696 passed on 2026-12-14. Re-measure before use and require a clean run/empty lastfailed.
 
 ### 13.2 Required scenarios and expected outcomes
 
@@ -1017,7 +1026,7 @@ Use deterministic fake LLM with scripted responses; fake Sheets/HTTP. Isolated P
 | Plugin state/credentials changes | Not authorized | Separate approval/backup | No secrets in logs/state; least privilege; restore/rollback |
 | Third worksheet, new infrastructure, multi-tenant, advanced analytics | Out of V1 scope | Separate approval | Demonstrated need and approval; not proposed |
 
-**Current status:** Design freeze recorded 2026-12-10. This is documentation and planning only; implementation remains unauthorized. No implementation, migration, database object, provider call, LLM call, URL check, employer research, Google Sheets write, Gmail configuration change, or email send occurred. The existing uncommitted `_load_project_env` change in `scripts/jobquest_cli.py` remains exactly as found. The 30 live Tracker records and existing discovery/plugin state were not modified.
+**Current status:** Design freeze recorded 2026-12-10. This is a historical/proposed design snapshot, not a current status record. No implementation, migration, database object, provider call, LLM call, URL check, employer research, Google Sheets write, Gmail configuration change, or email send occurred in order to create this plan. At authoring time the `_load_project_env` change was uncommitted; it was committed in `0a64dcb`. The C1–C11 implementation commits are local and unpushed; the C12 cleanup is a separate follow-up commit. The 30 Tracker records were not modified during the 2026-12-14 closure; the 2026-12-09 run created them. Current implementation status is in `docs/jobquest-v1-implementation-status.md`.
 
 ---
 
@@ -1031,7 +1040,7 @@ The five outstanding design questions were answered as follows. These records ar
 |---|---|---|---|
 | 1 | Run History base count columns 10–14 | APPROVED | Preserve historical values verbatim. For new rows, leave these fields blank unless an exact one-to-one semantic mapping is separately approved. Columns 23–24 remain authoritative for current V1 counts. Changing the meaning of preserved base columns requires separate approval. |
 | 2 | Historical raw-record source/export | DEFERRED, NOT AUTHORIZED | Historical ingestion is conditional on locating and verifying the actual export/backup and source manifest, followed by separate authorization. Do not block implementation of the new pipeline on historical-data availability. Use synthetic fixtures for offline development and testing. Newly discovered records must work independently of historical ingestion. Do not claim historical reconciliation until it is actually completed and verified. |
-| 3 | Documentation alignment | APPROVED IN PRINCIPLE | Align SKILL.md, reporting.md, job-evaluation.md, and blueprint §15 to recorded Approvals 1–5 as clarification-only documentation work within the implementation scope. Do not introduce new behavior, weaken approvals, or rewrite historical approval records. |
+| 3 | Documentation alignment | APPROVED IN PRINCIPLE | Align SKILL.md, reporting.md, job-evaluation.md, and the historical design record's §15 to recorded Approvals 1–5 as clarification-only documentation work within the implementation scope; the alignment is now reflected in this plan's §15.3. Do not introduce new behavior, weaken approvals, or rewrite historical approval records. |
 | 4 | Reference-pack integration | APPROVED | Use deterministic CLI/tool invocation; the implementation chooses the simpler maintainable mechanism. Preserve mandatory-reference validation, hashing, stage-specific selection, and fail-closed behavior. |
 | 5 | Gmail configuration | APPROVED AS A SEPARATE GATE | Gmail remains disabled and unconfigured by default. Implementation/configuration requires separate authorization, and any live sending requires the separately bounded authorization specified by Approval 5. |
 
@@ -1056,10 +1065,50 @@ Residual implementation prerequisites and authorization gates are not design que
 
 No unresolved design issues remain. The prior five open items are closed by the decisions above. Approvals 1–5 are recorded; this plan does not reinterpret or weaken them.
 
+### 15.3 Approval record (Approvals 1–5)
+
+This is the retained plan's complete approval record for the five design approvals. It restates the approved decisions without reinterpreting or weakening them. Approval 5 is policy-only and does not authorize implementation, configuration, Gmail configuration changes, or sending.
+
+**Approval 1 — L2 exclusion authority**
+- Configured requirement and conclusive evidence determine mandatory qualification handling.
+- Python validates the decision.
+- Uncertainty results in Defer.
+- L1 remains a hard exclusion.
+- Every L1 PASSED opportunity proceeds to L2.
+
+**Approval 2 — Evaluation matrix**
+- Weak + Weak maps to Weak Match and Further Review.
+- Not Suitable is allowed only through a conclusive mandatory barrier.
+- The independent mismatch route was deferred.
+- Recommendation mapping remains unchanged.
+
+**Approval 3 — Identity closure**
+- Every raw listing receives one disposition.
+- Only valid closure reasons count as closure.
+- Material unresolved identity accounting prevents Completed.
+- Source unavailability is not closure.
+- Keep raw, valid, invalid and closed counts distinct.
+
+**Approval 4 — Schema v2, backfill and URL display**
+- Preserve the approved 32-column Tracker and 24-column Run History schemas.
+- Preserve the 28 authoritative, 14 legacy, 30 final-only and 32 preliminary/final authority distinctions as documented.
+- Preserve sentinels and additive migration safety.
+- Clearly distinguish approved design from actual implementation where gaps remain.
+
+**Approval 5 — Gmail pilot**
+- First three live runs.
+- One approved recipient.
+- One bounded authorization.
+- Maximum three reports and three live attempts.
+- One report per run.
+- Read-back, ledger and idempotency safeguards.
+- Automatic disablement after the third report or attempt.
+- No Failed or sensitive sends.
+
 ---
 
 ## 16. What was not changed
 
-No source code, configuration, credentials, plugin state, database object, migration, Google Sheets, Gmail, provider, Apify, URL-check, LLM, employer-research, or external operation was performed. The existing uncommitted `_load_project_env` change in `scripts/jobquest_cli.py` remains exactly as found. The 30 live Tracker records and existing discovery/plugin state were not modified. PostgreSQL 17.12 was detected and accepting connections in the environment, but no role/database was created. This sign-off and decision-record update changed only this document.
+No source code, configuration, credentials, plugin state, database object, migration, Google Sheets, Gmail, provider, Apify, URL-check, LLM, employer-research, or external operation was performed in order to create this plan. At authoring time the `_load_project_env` change was uncommitted; it was committed in `0a64dcb`. The 30 Tracker records were not modified during the 2026-12-14 closure; the 2026-12-09 run created them. PostgreSQL 17.12 was detected at authoring time; a dedicated role/database and migrations 0001–0003 were later provisioned/applied and schema-verified on 2026-12-14, while live repository/ledger/pipeline runtime remains unverified. This document's C12 review revision changed only this document's accuracy.
 
-This design-frozen revision is a planning artifact, subject to your review and approval. It is design approval only and is not implementation authorization; it does not authorize any migration, external provider call, Google Sheets write, Gmail send, or live pilot.
+This design-frozen revision is a planning artifact; the 2026-12-10 freeze sign-off is recorded above. It is design approval only and is not implementation authorization; it does not authorize any migration, external provider call, Google Sheets write, Gmail send, or live pilot.
