@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 
 try:
     from . import adaptive_search_planner as planner
@@ -31,6 +32,39 @@ SUPPORTED_OPERATIONS = {
     "planner.expand",
     "discovery.execute",
 }
+
+
+def _load_project_env() -> None:
+    """Load KEY=VALUE pairs from the project's .env into os.environ.
+
+    The CLI reads provider credentials from the process environment. The
+    project stores them in .env, so load those values without overriding
+    anything already present in the real environment.
+    """
+
+    env_path = Path(__file__).resolve().parents[1] / ".env"
+
+    if not env_path.is_file():
+        return
+
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+
+        if (
+            len(value) >= 2
+            and value[0] == value[-1]
+            and value[0] in {"'", '"'}
+        ):
+            value = value[1:-1]
+
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 def error_response(
@@ -252,6 +286,8 @@ def handle_request(request: dict) -> tuple[dict, int]:
 
 def main() -> int:
     """Read one request and emit exactly one JSON response."""
+
+    _load_project_env()
 
     try:
         raw = sys.stdin.read()
