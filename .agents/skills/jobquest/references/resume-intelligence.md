@@ -24,9 +24,9 @@ The goal is to improve how genuine evidence is communicated, not to manufacture 
 Before analysing:
 
 1. Load and validate `config/local/candidate.yaml` and `config/local/preferences.yaml`, using `config/examples/` only as schema references.
-2. Locate and read the original resume using its configured provider and file identifier. Confirm that the intended source is accessible. If it cannot be read, state that it was not reviewed; do not imply otherwise.
-3. Read the candidate profile and relevant candidate-supplied context. Treat these as supplementary to, not replacements for, the original resume.
-4. Use relevant evaluated opportunities and their job descriptions only when available. Do not use unreviewed discovery results as recommendations or ATS targets.
+2. Load actual resume content through `scripts.resume_access` from `candidate.resume.text`, `candidate.resume.path`/`--resume-path`, or a configured Google Drive/Docs source through the existing Hermes Google Workspace interface. If access fails or is unavailable, do not use `--profile-only` (it no longer exists): report the resume as unavailable/not reviewed, record the failure status, and fail closed in Resume Intelligence. Normal discovery/evaluation records an explicit `UNAVAILABLE` status and never treats profile fields as resume evidence. Do not use the Gmail token for Drive.
+3. Read the candidate profile and relevant candidate-supplied context. Treat these as supplementary to, not replacements for, the original resume. If the resume is unavailable, do not analyse the profile as if the resume had been reviewed; record the unavailable status and fail closed in Resume Intelligence.
+4. Use relevant evaluated opportunities and their job descriptions only when available. Do not use unreviewed discovery results as recommendations or as ATS assessment targets.
 5. Respect configured reporting and discovery settings. Career interests guide relevance; they are not proof of skill and are not strict role boundaries.
 
 Record which sources were actually consulted. Preserve source references, document section or location, and dates where available. Do not expose private candidate information to unrelated services.
@@ -114,9 +114,11 @@ Use requirements from relevant evaluated opportunities, not generic assumptions.
 
 Do not recommend training for capabilities already demonstrated. Do not imply that training or a certification automatically satisfies professional experience requirements. Present development recommendations separately from resume content recommendations; do not add an aspirational skill to the resume as if it were already established.
 
-## 5. ATS optimization
+## 5. ATS-compatible assessment (cross-cutting)
 
-ATS optimization is a core part of Resume Intelligence. It improves accurate parsing and makes supported qualifications easier to recognize; it does not guarantee an ATS score, ranking, interview or hiring outcome.
+ATS compatibility is a cross-cutting analysis dimension, not a fifth recommendation category. Resume Intelligence assesses four dimensions: keyword and terminology alignment; responsibilities and achievements clarity; resume structure; and formatting/parsing risks. ATS findings can inform relevant recommendations through related recommendation IDs, but they remain separate from the recommendation categories.
+
+ATS analysis improves accurate parsing and makes supported qualifications easier to recognize; it does not guarantee an ATS score, ranking, interview or hiring outcome.
 
 ### 5.1 Select relevant job-language evidence
 
@@ -144,17 +146,18 @@ For each possible term, classify it as one of the following analysis outcomes:
 
 Prefer accurate industry-standard terminology when it describes work the candidate actually performed. Existing terms may be made clearer or more consistent without overstating scope. Do not convert exposure or familiarity into proficiency, a project into employment, or a transferable capability into direct role experience.
 
-### 5.3 ATS keyword recommendation rules
+### 5.3 ATS keyword alignment findings
 
-For every ATS keyword recommendation, include all of the following in the recommendation record:
+ATS keyword alignment is a finding, not a recommendation category. For each term, record:
 
-- Keyword or phrase.
-- Why it matters and which relevant job requirement or descriptions use it.
-- Candidate evidence supporting its use, or a clear statement that evidence is insufficient.
-- Evidence classification using the labels in Section 3.
-- Suggested resume location.
-- Example of truthful wording that preserves role, project, training and proficiency context.
-- Ambiguity or candidate confirmation required.
+- Dimension: `KEYWORD_TERMINOLOGY`.
+- Finding type: `ALIGNED`, `TERMINOLOGY_GAP`, `PARTIAL_CONTEXT_LIMIT`, `EVIDENCE_INSUFFICIENT`, or `AWAITING_CONFIRMATION`.
+- The term or phrase and the requirement evidence that uses it.
+- Resume or candidate evidence, when available, with verbatim claims.
+- The candidate-support classification defined in Section 5.5.
+- Candidate confirmation required and the confirmation question when the finding is inferred, insufficient, or awaiting confirmation.
+- Confidence, uncertainty, and whether the finding is established or inferred.
+- Related recommendation IDs only when the finding informs an existing recommendation.
 
 Apply these rules:
 
@@ -166,8 +169,12 @@ Apply these rules:
 6. Distinguish supported, partially supported, unsupported or aspirational, and awaiting-confirmation terms.
 7. Prioritize recurring requirements across suitable evaluated opportunities; do not tailor to every individual vacancy.
 8. Explain when a term is relevant but current evidence is insufficient to include it as an established capability.
+9. `ALIGNED` requires the term to appear in both the requirement evidence and candidate evidence. `TERMINOLOGY_GAP` requires candidate evidence of the underlying capability but not the missing term, must be inferred or mixed, and must include a candidate-confirmation question; it is a terminology observation, not proof of a skills gap or a development gap. `PARTIAL_CONTEXT_LIMIT` must preserve the context limit. `EVIDENCE_INSUFFICIENT` must cite no candidate evidence and must ask the candidate. Unsupported keywords must not appear in proposed resume wording as established qualifications.
+10. Do not create a fifth recommendation category for ATS. Link ATS findings to recommendations only through related recommendation IDs.
 
 Unsupported keywords may be reported as gaps or questions, but must not appear in proposed resume wording as established candidate qualifications.
+
+ATS factual claims must cite candidate/resume evidence, not job/market evidence. Job/market IDs remain requirement context; a finding cannot use a quoted job requirement as if it were candidate evidence, even when the same term also appears elsewhere in the candidate profile.
 
 ### 5.4 ATS readability and formatting
 
@@ -181,25 +188,82 @@ Recommend clear, conventional formatting that remains readable to people and par
 - Keep employment, projects, education, certifications and training clearly separated.
 - Avoid dense keyword lists that obscure evidence or misrepresent proficiency.
 
+For plain-text input, include a `FORMATTING_PARSING` finding of type `NOT_ASSESSABLE` with no evidence, claims, or recommendation links; its candidate-support value must be `NOT_APPLICABLE`. Plain text cannot validate visual layout, columns, tables, headers/footers, typography, or actual ATS parsing. Do not claim that an ATS parser was tested or that an actual parse occurred.
+
 Do not claim a guaranteed ATS score, ranking, parsing result or interview outcome. Do not claim to have tested a resume in an ATS unless an actual authorized test was performed and its scope is disclosed.
+
+### 5.5 ATS candidate-support classification
+
+Candidate-support classification describes what the candidate evidence establishes. It is not a proficiency rating or a substitute for evidence classification.
+
+- `SUPPORTED_DIRECT_EMPLOYMENT`: all cited candidate evidence is direct employment.
+- `SUPPORTED_PROJECT_ONLY`: all cited candidate evidence is project-only.
+- `SUPPORTED_TRAINING_ONLY`: all cited candidate evidence is training-only.
+- `PARTIAL_CONTEXT_LIMIT`: evidence is mixed, unknown, educational, transferable, or otherwise does not establish a single context.
+- `EVIDENCE_INSUFFICIENT`: there is no candidate evidence for the finding.
+- `AWAITING_CONFIRMATION`: candidate evidence exists but is ambiguous, incomplete, or awaiting clarification.
+- `NOT_APPLICABLE`: the dimension is structure or formatting, where candidate experience context does not apply.
+
+Do not treat project or training evidence as direct employment. Do not infer direct employment from an omitted section. When the available evidence cannot establish a context, use `PARTIAL_CONTEXT_LIMIT` or `EVIDENCE_INSUFFICIENT` and state the limitation.
 
 ## 6. Recommendation categories and priority
 
-Keep these recommendation categories distinguishable:
+The implemented Level 1 schema uses these four recommendation categories:
 
-- `content_clarity` — improve wording, structure or visibility of evidence already supported.
-- `underrepresented_experience` — consider adding relevant candidate-supplied or documented experience not adequately represented.
-- `ats_keyword` — add, clarify or place a supported term for accurate ATS and reader recognition.
-- `transferable_skill` — explain a supported capability from another function or domain and its relevance or limits.
-- `formatting_readability` — improve conventional structure or parsing readability.
-- `development_gap` — identify a genuine or likely capability-development need; this is not a claim to insert into the resume.
-- `candidate_confirmation` — obtain clarification before making or recommending a factual statement.
+- `UNDERREPRESENTED_EXPERIENCE` — improve wording, structure, or visibility of genuine evidence already documented or candidate-supplied.
+- `UNVERIFIED_MISSING_EVIDENCE` — identify what is missing or unverified and require candidate confirmation; do not propose resume wording that asserts the missing item.
+- `TRANSFERABLE_STRENGTHS` — explain a supported capability from employment, project, transferable, or candidate-supplied context and its relevance or limits.
+- `DEVELOPMENT_GAP` — identify a genuine, capability-specific development need supported by requirement evidence and explicit absence/limitation evidence; this is not a claim to insert into the resume.
+
+ATS is not a recommendation category and does not add a category here. ATS findings remain a separate cross-cutting assessment; when a finding informs a recommendation, record ATS relevance on that recommendation and link the finding ID through `related_recommendation_ids`. Do not create an `ats_keyword`, `formatting_readability`, or similar ATS category.
 
 Assign one priority:
 
-- `high` — a well-supported improvement materially improves clarity or addresses an important recurring requirement across relevant roles.
-- `medium` — a useful, evidence-supported improvement with narrower relevance or less impact.
-- `development_opportunity` — a genuine or likely gap requiring learning, practice or additional evidence rather than resume wording.
+- `HIGH` — a well-supported improvement materially improves clarity or addresses an important recurring requirement across relevant roles.
+- `MEDIUM` — a useful, evidence-supported improvement with narrower relevance or less impact.
+- `DEVELOPMENT_OPPORTUNITY` — a genuine or likely gap requiring learning, practice, or additional evidence rather than resume wording; required for `DEVELOPMENT_GAP`.
+
+The implemented schema also uses controlled issue types (`UNDERREPRESENTED_EVIDENCE`, `MISSING_EVIDENCE`, `TRANSFERABLE_STRENGTH`, `DEVELOPMENT_GAP`) and rationale codes. Prose does not replace those controlled values.
+
+### One Resume Intelligence capability with internal depth
+
+Resume Intelligence is one optional, user-facing capability. It starts automatically with the Level 1 evidence base: the actual resume document, candidate YAML and supplementary context/preferences, existing discovered job descriptions and contextual assessments, and available existing employer research. It produces the evidence-based analysis. The user invokes only Resume Intelligence and does not select or pass internal depth options.
+
+The read-only integration is `scripts/resume_intelligence_integration.py`. It loads the candidate/preferences YAML, loads actual resume content through the shared `resume_access` capability from the configured Google Drive/Docs source or a local DOCX/text-based PDF/plain-text path (including embedded plain-text export content with its source labeled), and loads either an explicit evaluated-opportunities JSON file or current/final evaluations from an existing JobQuest run checkpoint. It calls the isolated core with the existing Hermes-selected model (or an injected offline source in tests) and emits a report plus a separate ATS assessment. It does not run discovery, market research, the full pipeline, or reporting, and it does not modify the resume, profile, or opportunity records.
+
+Internally, the default analysis uses the existing evidence base (Level 1). If the user explicitly requests deeper research or accepts a clear offer to deepen the analysis, the Hermes agent performs focused live research within the candidate's declared career domains using its existing research tools, prepares and validates a sourced brief, and runs the same analysis with that brief (internal Level 2). The Python CLI's `--level` and `--research-json` remain internal orchestration/testing controls, not user-facing options. The Python component does not call web_search, web_extract, or browser_exec and cannot initiate live research. Level 2 preserves and enriches Level 1 findings in the same report; it is not a separate product or report.
+
+The optional research brief is produced by the Hermes agent using the existing research/citation workflow, not fetched or generated by this component. It must include scope, sources, and findings with status (`verified`, `model_inference`, or `unanswered`), source attribution/reference, publication/access dates where available, limitations, and uncertainty. `scope.target_domains` and `scope.target_roles` are required; `scope.adjacent_roles` entries are `{role, domain}` objects. When candidate/preferences declare target domains, every brief target domain and adjacent-role domain must match one of those explicitly selected domains; without that allow-list, adjacent roles must still be tied to a declared target domain. Only verified findings whose relevance includes market, role expectations, essential/preferred qualifications, employer context, industry context, or ATS terminology are converted into market-requirement evidence. Model inferences and unanswered questions remain in the report with their provenance and are not treated as verified requirements. Missing, malformed, or source-less verified briefs fail closed before outputs are written. If the research tools or a valid brief are unavailable, the agent must report that deeper research could not be completed and still provide the Level 1 analysis; do not substitute profile data or an unverified brief.
+
+User-facing invocation: ask for Resume Intelligence (for example, "analyse my resume and the opportunities I have already evaluated"). After the first report, offer optional deeper market/employer research. If the user asks for it or accepts the offer, the Hermes agent performs the focused research and enriches the same capability; the final output remains one Resume Intelligence report. Do not present Level 1 or Level 2 as separate user-facing features, commands, or workflows.
+
+Internal default CLI example (not a normal user-facing command; defaults to the Level 1 evidence base):
+
+```bash
+uv run python scripts/resume_intelligence_integration.py \
+  --candidate config/local/candidate.yaml \
+  --preferences config/local/preferences.yaml \
+  --run-id RUN_ID \
+  --out resume-intelligence-report.md
+```
+
+For internal orchestration or testing of the optional deeper-research extension, add `--level 2` and a validated brief:
+
+```bash
+uv run python scripts/resume_intelligence_integration.py \
+  --candidate config/local/candidate.yaml \
+  --preferences config/local/preferences.yaml \
+  --run-id RUN_ID \
+  --level 2 \
+  --research-json focused-research.json \
+  --out resume-intelligence-report.md
+```
+
+The second command is an internal orchestration/testing control, not something a user should need to know or invoke. The normal user flow is the single Resume Intelligence request, followed by an optional offer of deeper research.
+
+Use `--opportunities-json path.json` instead of `--run-id` for an explicit JSON array. Add `--postgres` when reading the run checkpoint from PostgreSQL; omit it only when using the explicit JSON data directory (`--json-data-dir`, or `$JOBQUEST_DATA_DIR`/`.jobquest` by default). The candidate resume source is loaded through the shared `resume_access` capability; `--resume-path` is an optional local override and `--resume-text` is explicit plain text only. If resume access is unavailable, the command fails closed and does not fall back to profile-only evidence. The CLI is a separate, read-only entry point; normal discovery/evaluation/reporting flows do not invoke it automatically.
+
+Normal JobQuest discovery/evaluation also loads actual resume content once per run through the shared capability and passes it into the existing evaluation/L2 context, with an explicit `UNAVAILABLE` status and error reason when access fails. The structured candidate profile is supplementary and is never represented as resume evidence. Resume Intelligence remains fail-closed: it does not run with profile-only evidence, and `--profile-only` no longer exists. If resume access is unavailable, report the resume as not reviewed/unavailable and do not describe profile-only results as a resume review.
 
 Do not raise priority solely because a term appears in one job description. Explain uncertainty when the importance, evidence or relevance is unclear.
 
@@ -216,7 +280,7 @@ Use this structure:
 - Evidence source and classification:
 - Identified issue or opportunity:
 - Proposed wording or addition:
-- ATS relevance: (keyword/requirement and source, or not applicable)
+- ATS relevance (field, not a category): keyword/requirement and source, or not applicable
 - Relevant role types:
 - Rationale:
 - Candidate confirmation required: (yes/no; specify the question or fact)
@@ -226,6 +290,18 @@ Confidence describes confidence in the recommendation, not the candidate's profi
 
 For `development_gap`, do not provide resume wording that asserts the missing skill. For `candidate_confirmation`, provide a question or information request, not a factual insertion. If no recommendation is justified, say so; do not invent edits to fill a report.
 
+### ATS assessment summary (separate from recommendations)
+
+Present the ATS assessment separately from the recommendation list. Do not turn it into a recommendation or a fifth category. Summarize:
+
+- Dimensions assessed: keyword/terminology alignment, responsibilities/achievements clarity, resume structure, and formatting/parsing risks.
+- Each finding: dimension, finding type, the evidence used, candidate-support classification, confidence, whether it is established or inferred, and any candidate-confirmation question.
+- Plain-text input: include a `FORMATTING_PARSING` `NOT_ASSESSABLE` finding with no evidence, claims, or recommendation links and `NOT_APPLICABLE` candidate support.
+- Limitations: state that plain text cannot validate visual layout, columns, tables, headers/footers, typography, or actual ATS parsing, and that no parser was tested.
+- Links: identify any recommendations informed by an ATS finding through their existing recommendation IDs; do not create ATS-specific recommendations.
+
+`ATS relevance` on an individual recommendation is a field describing whether and how a finding relates to that recommendation. It is not a recommendation category.
+
 ## 8. Preserve the candidate's broader professional identity
 
 Do not reduce the resume to recent technical skills or one target title. Where relevant and supported, show how earlier management, business, operational, industry, client or stakeholder experience complements newer technical capabilities.
@@ -234,19 +310,22 @@ Explain transferable fit without claiming that it is equivalent to professional 
 
 ## 9. Integration with JobQuest
 
-Resume Intelligence is an optional capability, not a routine step. It runs only when the user explicitly requests it. A routine discovery, evaluation or reporting run must not invoke it automatically.
+Resume Intelligence is one optional capability, not a routine step. It runs only when the user explicitly requests it. A routine discovery, evaluation or reporting run must not invoke it automatically.
 
-`reporting.include_resume_intelligence` controls whether resume-intelligence findings are included in a report. It does not make the analysis a routine part of every run.
+It starts with the Level 1 evidence base: actual resume content loaded through the shared `resume_access` capability, the structured profile as supplementary context, already evaluated opportunities and their job descriptions, and available existing employer research. It produces the evidence-based analysis. If the user explicitly requests deeper research or accepts a clear offer, the Hermes agent performs focused live research within the candidate's declared domains, prepares and validates a sourced brief, and incorporates it into the same analysis/report as an internal Level 2 extension. Level 1 findings are preserved and enriched; the deeper research is not a separate product or report. The internal Level 1/2 distinction is implementation depth only. If resume access or the required Level 2 brief is unavailable, it fails closed rather than substituting profile-only evidence or inventing research; if deeper research cannot be completed, the agent must still provide the Level 1 analysis and say so.
+
+`reporting.include_resume_intelligence` controls whether resume-intelligence findings are included in a report. It does not make the analysis a routine part of every run, and the standalone component does not consume that key to trigger itself.
 
 When invoked, Resume Intelligence follows the JobQuest session sequence:
 
 1. Load and validate the original resume reference, candidate profile and preferences.
 2. Build candidate context while preserving source and evidence classifications.
-3. Use only enabled discovery dimensions. Resume Intelligence itself does not search for jobs.
-4. Use job descriptions and candidate-to-role assessments from the discovery and job-evaluation workflows. Do not replace their requirement matching, suitability determination, employer-flexibility assessment or confidence assessment.
+3. Use only already-evaluated opportunity dimensions. Resume Intelligence itself does not search for jobs or rerun the pipeline.
+4. Use job descriptions and candidate-to-role assessments from the existing evaluation records. Do not replace their requirement matching, suitability determination, employer-flexibility assessment or confidence assessment.
 5. After relevant opportunities have been evaluated, identify recurring requirements across suitable roles and compare them with candidate evidence and resume presentation.
-6. Produce resume recommendations separately from opportunity recommendations. Keep exploratory career directions and market observations distinct from specific resume claims.
-7. Respect `reporting.include_resume_intelligence` and other configured reporting settings. Do not create, modify or send reports unless the relevant reporting rules and approval permit it.
+6. If deeper research is explicitly requested or accepted, perform it through the existing Hermes research workflow, validate the brief, and incorporate verified market-relevant findings into the same analysis; keep model inferences and unanswered questions visible.
+7. Produce resume recommendations separately from opportunity recommendations. Keep exploratory career directions and market observations distinct from specific resume claims.
+8. Respect reporting settings. The standalone component does not trigger itself and does not create, modify, or send reports unless a separate approved reporting workflow does so.
 
 Use `discovery-workflow.md` for session order and the distinction between employment, projects, qualifications and transferable experience. Use `job-evaluation.md` for requirement categories, candidate evidence, missing evidence, project-based experience, transferable skills and career-transition considerations. Use `configuration.md` for profile/preference precedence and conflict handling. Resume recommendations must not change a job's suitability result or turn an evaluated requirement into candidate evidence.
 

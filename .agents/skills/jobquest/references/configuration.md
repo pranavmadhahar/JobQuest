@@ -120,7 +120,7 @@ Before beginning a discovery or evaluation workflow:
 3. Validate their structure and `schema_version`.
 4. Check that required sections are available.
 5. Interpret the configured preferences and discovery settings.
-6. Retrieve the candidate's resume using the configured provider and file identifier.
+6. Load actual resume content through `scripts.resume_access` from embedded `candidate.resume.text`, a local path (`candidate.resume.path` or `--resume-path`), or a configured Google Drive/Docs source through the existing Hermes Google Workspace interface. If access fails or is unavailable, do not substitute profile evidence: report the resume as unavailable/not reviewed and fail closed in Resume Intelligence. Normal discovery/evaluation records an explicit `UNAVAILABLE` status and never treats profile fields as resume evidence. Do not use the Gmail token for Drive.
 
 Do not silently substitute example configurations when local files are missing.
 
@@ -151,9 +151,7 @@ Use these fields to locate and retrieve the resume.
 - `file_id`: Identifies the specific document or file.
 - `format`: Identifies its file format when known.
 
-Retrieve the document using the configured provider and available integration.
-
-If the resume cannot be accessed, report the problem. Do not pretend that the resume has been reviewed.
+Retrieve the document through the shared `resume_access` capability using the configured provider and available integration. If Google Drive/Docs is configured, use the existing Hermes Google Workspace interface; local files use the shared DOCX/PDF/plain-text extractors. If access fails or is unavailable, do not fall back to the structured profile as if it were a resume: report the resume as unavailable/not reviewed, record the failure status, and fail closed in Resume Intelligence. Normal discovery/evaluation continues only with an explicit `UNAVAILABLE` context and must not present profile fields as resume evidence. Do not pretend that the resume has been reviewed.
 
 ### 3.2 Background
 

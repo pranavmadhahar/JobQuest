@@ -79,7 +79,7 @@ Follow this general workflow when conducting a career discovery session.
 
 - Load and validate candidate configuration.
 - Load and validate preferences.
-- Locate and read the configured resume when required.
+- Use the structured candidate profile plus actual resume content loaded through the shared `resume_access` capability for normal JobQuest evaluation. The pipeline performs one shared load per run and passes an explicit `UNAVAILABLE` status when access fails; it never treats profile fields as resume evidence. For Resume Intelligence, require actual resume content and fail closed; `--profile-only` no longer exists.
 - Consider supplementary candidate information.
 - Identify missing or contradictory information.
 
@@ -170,9 +170,13 @@ Avoid extensive or unrelated company research.
 
 Follow `references/employer-research.md`.
 
-### Step 6 — Analyse resume improvement opportunities (optional; only when explicitly requested)
+### Step 6 — Resume Intelligence analysis (optional; only when explicitly requested)
 
-Resume intelligence is optional and is not part of a routine job-search or reporting run. Do not invoke it unless the user explicitly requests it.
+Resume Intelligence is one optional, user-facing capability. It is not part of a routine job-search or reporting run. Do not invoke it unless the user explicitly requests it.
+
+When invoked, start automatically with the full Level 1 evidence base: the actual resume document, candidate YAML and supplementary context/preferences, existing discovered job descriptions and contextual assessments, and available existing employer research. Produce the evidence-based Resume Intelligence analysis. Do not ask the user to select Level 1 or Level 2.
+
+After the analysis, offer optional deeper market/employer research. If the user asks for deeper research or accepts a clear offer, the Hermes agent performs focused live research within the user's declared career domains using its existing research tools, prepares a sourced research brief, validates it, and incorporates the findings into the same analysis/report. Level 1 findings are preserved and enriched; the deeper research is an extension of the same capability, not a separate product or report. The internal Level 1/2 distinction is implementation depth only. The Python CLI's `--level` and `--research-json` are internal orchestration/testing controls, not user-facing options. If the research tools or a valid brief are unavailable, clearly explain that deeper research could not be completed and still provide the Level 1 analysis; never pretend Level 2 was executed or substitute profile data. Adjacent-role research must be explicitly tied to the user's selected target domains; do not generate adjacent roles generically from historical experience. Resume Intelligence itself does not run discovery.
 
 Identify poorly communicated existing capabilities, underrepresented experience and genuine development gaps.
 
@@ -230,9 +234,7 @@ Google Sheets remains the primary opportunity tracker. Routine job-search runs m
 
 Treat candidate information as private.
 
-Use the configured Google Drive resume as the primary career document.
-
-Do not automatically modify the original resume.
+Use the configured Google Drive resume as the primary career document when it has been reviewed or exported; normal JobQuest evaluation uses the structured candidate profile. Do not automatically modify the original resume.
 
 Resume improvements must be presented as proposals and require explicit approval before writing changes to the original Google Doc.
 
@@ -289,7 +291,7 @@ Use these documents as the authoritative detailed procedures for their respectiv
 - `references/opportunity-discovery.md` — Discovery dimensions, sources and opportunity collection.
 - `references/job-evaluation.md` — Requirement analysis, candidate matching and suitability.
 - `references/employer-research.md` — Focused employer research and flexibility evidence.
-- `references/resume-intelligence.md` — Resume analysis and improvement recommendations.
+- `references/resume-intelligence.md` — Resume analysis as one capability with internal depth, optional deeper research, and focused research brief handling.
 - `references/reporting.md` — Google Sheets, Gmail and reporting rules.
 - `references/safety-and-approvals.md` — Privacy, permissions and approval requirements.
 - `docs/source-adapter-contracts.md` — Common source adapter interfaces, task/result contracts, capabilities, errors and execution safeguards.
