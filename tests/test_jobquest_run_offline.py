@@ -18,6 +18,7 @@ from scripts.jobquest_db import DatabaseError
 from scripts.gmail import GmailPilotState, load_gmail_state, save_gmail_state
 from scripts.jobquest_run import (
     build_dependencies,
+    build_proxy_handler_context,
     run_request,
 )
 from scripts.llm_hermes import HermesProxyConfig
@@ -170,6 +171,52 @@ def _dry_result() -> PipelineResult:
     result = _result("DryRun")
     result.gmail_status = "DryRun"
     return result
+
+
+def test_build_proxy_handler_context_includes_shared_resume(tmp_path: Path) -> None:
+    resume = tmp_path / "resume.txt"
+    resume.write_text("Actual resume text: Python and SQL.\n", encoding="utf-8")
+    candidate = {
+        "candidate": {
+            "resume": {
+                "provider": "local",
+                "path": str(resume),
+            }
+        }
+    }
+    context = build_proxy_handler_context(
+        config=HermesProxyConfig(base_url="http://127.0.0.1:1/v1", model="test"),
+        manifest=tmp_path / "manifest.yaml",
+        candidate=candidate,
+        preferences={},
+    )
+    assert context.resume_evidence is not None
+    assert context.resume_evidence["status"] == "AVAILABLE"
+    assert "Actual resume text: Python and SQL." in context.resume_evidence["evidence"]["text"]
+    assert context.resume_evidence["evidence"]["identity"]["provider"] == "local"
+
+
+def test_build_proxy_handler_context_marks_missing_resume_unavailable(
+    tmp_path: Path,
+) -> None:
+    candidate = {
+        "candidate": {
+            "resume": {
+                "provider": "local",
+                "path": str(tmp_path / "missing.txt"),
+            }
+        }
+    }
+    context = build_proxy_handler_context(
+        config=HermesProxyConfig(base_url="http://127.0.0.1:1/v1", model="test"),
+        manifest=tmp_path / "manifest.yaml",
+        candidate=candidate,
+        preferences={},
+    )
+    assert context.resume_evidence is not None
+    assert context.resume_evidence["status"] == "UNAVAILABLE"
+    assert context.resume_evidence["error"]["status"] == "NOT_FOUND"
+    assert "evidence" not in context.resume_evidence
 
 
 def test_pipeline_result_generated_at_roundtrip() -> None:

@@ -55,7 +55,11 @@ def _manifest(tmp_path: Path) -> Path:
     return manifest
 
 
-def _context(tmp_path: Path) -> HermesProxyHandlerContext:
+def _context(
+    tmp_path: Path,
+    *,
+    resume_evidence: Mapping[str, Any] | None = None,
+) -> HermesProxyHandlerContext:
     return HermesProxyHandlerContext(
         config=HermesProxyConfig(
             base_url="http://127.0.0.1:1/v1",
@@ -64,6 +68,7 @@ def _context(tmp_path: Path) -> HermesProxyHandlerContext:
         manifest=_manifest(tmp_path),
         candidate={"name": "Test Candidate"},
         preferences={"schema_version": 1},
+        resume_evidence=resume_evidence,
     )
 
 
@@ -92,6 +97,7 @@ class _Source:
     def __init__(self, payload: Mapping[str, Any]) -> None:
         self.payload = payload
         self.calls: list[tuple[str, str]] = []
+        self.prompts: list[str] = []
 
     def complete(
         self,
@@ -101,6 +107,7 @@ class _Source:
         purpose: str,
     ) -> Mapping[str, Any]:
         self.calls.append((stage, purpose))
+        self.prompts.append(prompt)
         return self.payload
 
 
@@ -339,6 +346,86 @@ def test_validation_rejects_non_boolean_mandatory_barrier() -> None:
             },
             stage="FINAL",
         )
+
+
+def _resume_evidence() -> dict[str, Any]:
+    return {
+        "status": "AVAILABLE",
+        "evidence": {
+            "status": "EXTRACTED",
+            "source_type": "LOCAL_DOCX",
+            "input_format": "DOCX",
+            "text": "Actual resume text: Python and SQL.",
+            "identity": {
+                "provider": "local",
+                "file_id": "/tmp/resume.docx",
+                "name": "resume.docx",
+                "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "size_bytes": 123,
+                "modified_time": "2026-01-02T03:04:05Z",
+                "version": "mtime:1",
+                "sha256": "deadbeef",
+            },
+            "structure": {
+                "input_format": "DOCX",
+                "paragraph_count": 2,
+                "heading_count": 1,
+                "table_count": 0,
+                "section_count": 1,
+                "image_count": 0,
+                "page_size": "",
+                "header_footer_text": "",
+                "warnings": [],
+            },
+            "extractor": "python-docx-v1",
+            "extracted_at": "2026-01-02T03:04:06Z",
+            "char_count": 41,
+            "line_count": 5,
+            "cache_key": "cache-key",
+            "warnings": [],
+            "errors": [],
+        },
+    }
+
+
+def test_handler_prompt_includes_resume_evidence(tmp_path: Path) -> None:
+    context = _context(tmp_path, resume_evidence=_resume_evidence())
+    source = _Source(_inconsistent_evaluation_payload())
+    handler = build_hermes_proxy_evaluation_handler(context, provider=source)
+
+    handler(_opportunity(), stage="PRELIMINARY")
+
+    prompt = source.prompts[-1]
+    assert "## Resume evidence (actual document)" in prompt
+    assert "local:/tmp/resume.docx" in prompt
+    assert "sha256=deadbeef" in prompt
+    assert "Actual resume text: Python and SQL." in prompt
+    assert "paragraphs=2" in prompt
+
+
+def test_handler_prompt_marks_unavailable_resume_not_profile(
+    tmp_path: Path,
+) -> None:
+    context = _context(
+        tmp_path,
+        resume_evidence={
+            "status": "UNAVAILABLE",
+            "error": {
+                "status": "AUTH_FAILED",
+                "message": "Hermes Google Workspace token is expired or revoked.",
+            },
+        },
+    )
+    source = _Source(_inconsistent_evaluation_payload())
+    handler = build_hermes_proxy_evaluation_handler(context, provider=source)
+
+    handler(_opportunity(), stage="PRELIMINARY")
+
+    prompt = source.prompts[-1]
+    assert "## Resume evidence status" in prompt
+    assert "Resume document access failed: AUTH_FAILED" in prompt
+    assert "The structured candidate profile is not a resume" in prompt
+    assert "Actual resume text" not in prompt
 
 
 def test_evaluation_prompt_contains_approved_matrix(tmp_path: Path) -> None:

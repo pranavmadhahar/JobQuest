@@ -18,6 +18,7 @@ from .screening import L2Result, L1Result, ScreeningError
 
 MAX_CONTEXT_CHARS = 120_000
 MAX_JOB_DESCRIPTION_CHARS = 30_000
+MAX_RESUME_CONTEXT_CHARS = 40_000
 
 
 class LLMContextError(ValueError):
@@ -37,6 +38,66 @@ def _reference_packet(manifest: str | Path, stage: str, root: str | Path | None)
     return pack
 
 
+def _resume_evidence_section(
+    resume_evidence: Mapping[str, Any] | None,
+) -> str:
+    if resume_evidence is None:
+        return (
+            "## Resume evidence\n\n"
+            "- No resume evidence was provided for this run.\n"
+            "- The structured candidate profile is not a resume and must not "
+            "be treated as resume-only evidence."
+        )
+    if resume_evidence.get("status") != "AVAILABLE":
+        error = resume_evidence.get("error") or {}
+        return (
+            "## Resume evidence status\n\n"
+            f"- Resume document access failed: "
+            f"{error.get('status', 'UNAVAILABLE')}: "
+            f"{error.get('message', 'unknown error')}\n"
+            "- The structured candidate profile is not a resume and must not "
+            "be treated as resume-only evidence. Do not infer resume-only "
+            "experience, accomplishments, or document formatting from the "
+            "profile."
+        )
+    evidence = resume_evidence.get("evidence") or {}
+    identity = evidence.get("identity") or {}
+    structure = evidence.get("structure") or {}
+    text = str(evidence.get("text") or "")
+    truncated = len(text) > MAX_RESUME_CONTEXT_CHARS
+    visible_text = text[:MAX_RESUME_CONTEXT_CHARS]
+    return (
+        "## Resume evidence (actual document)\n\n"
+        f"- Status: {evidence.get('status', 'EXTRACTED')}\n"
+        f"- Source: {identity.get('provider', 'unknown')}:"
+        f"{identity.get('file_id', 'unknown')} "
+        f"({identity.get('name') or 'unnamed'}; "
+        f"{identity.get('mime_type') or 'unknown'}; "
+        f"version={identity.get('version') or 'unknown'}; "
+        f"modified={identity.get('modified_time') or 'unknown'}; "
+        f"sha256={identity.get('sha256') or 'unavailable'})\n"
+        f"- Extraction: {evidence.get('extractor', 'unknown')} at "
+        f"{evidence.get('extracted_at') or 'unknown'}; "
+        f"format={evidence.get('input_format', 'UNKNOWN')}; "
+        f"source_type={evidence.get('source_type', 'UNKNOWN')}; "
+        f"chars={evidence.get('char_count', len(text))}; "
+        f"lines={evidence.get('line_count', len(text.splitlines()))}\n"
+        f"- Structure: pages={structure.get('page_count')}; "
+        f"paragraphs={structure.get('paragraph_count')}; "
+        f"headings={structure.get('heading_count')}; "
+        f"tables={structure.get('table_count')}; "
+        f"sections={structure.get('section_count')}; "
+        f"images={structure.get('image_count')}\n"
+        f"- Cache key: {evidence.get('cache_key') or 'none'}\n"
+        f"- Warnings: {', '.join(evidence.get('warnings') or []) or 'none'}\n"
+        f"- Errors: {', '.join(evidence.get('errors') or []) or 'none'}\n\n"
+        "### Resume text"
+        + (" (truncated)" if truncated else "")
+        + "\n\n"
+        f"{visible_text}"
+    )
+
+
 def build_context(
     *,
     manifest: str | Path,
@@ -46,6 +107,7 @@ def build_context(
     opportunity: Mapping[str, Any],
     evaluation: Mapping[str, Any] | None = None,
     root: str | Path | None = None,
+    resume_evidence: Mapping[str, Any] | None = None,
 ) -> str:
     pack = _reference_packet(manifest, stage, root)
 
@@ -75,6 +137,9 @@ def build_context(
         "## Candidate profile",
         candidate_text[:MAX_CONTEXT_CHARS],
         "",
+        "## Resume evidence",
+        _resume_evidence_section(resume_evidence),
+        "",
         "## Preferences and policy",
         preferences_text[:MAX_CONTEXT_CHARS],
         "",
@@ -96,6 +161,7 @@ def build_l2_prompt(
     opportunity: Mapping[str, Any],
     l1: L1Result,
     root: str | Path | None = None,
+    resume_evidence: Mapping[str, Any] | None = None,
 ) -> str:
     context = build_context(
         manifest=manifest,
@@ -107,6 +173,7 @@ def build_l2_prompt(
             "l1": l1.to_dict(),
         },
         root=root,
+        resume_evidence=resume_evidence,
     )
     return (
         context
@@ -161,6 +228,7 @@ def build_evaluation_prompt(
     opportunity: Mapping[str, Any],
     prior_evaluation: Mapping[str, Any] | None = None,
     root: str | Path | None = None,
+    resume_evidence: Mapping[str, Any] | None = None,
 ) -> str:
     context = build_context(
         manifest=manifest,
@@ -170,6 +238,7 @@ def build_evaluation_prompt(
         opportunity=opportunity,
         evaluation=prior_evaluation,
         root=root,
+        resume_evidence=resume_evidence,
     )
     return (
         context

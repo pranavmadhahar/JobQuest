@@ -48,6 +48,7 @@ class HermesProxyHandlerContext:
     manifest: str | Path
     candidate: Mapping[str, Any]
     preferences: Mapping[str, Any]
+    resume_evidence: Mapping[str, Any] | None = None
 
 
 def _loads_completion_object(completion: Mapping[str, Any]) -> dict[str, Any]:
@@ -158,6 +159,7 @@ def build_hermes_proxy_l2_handler(
             preferences=context.preferences,
             opportunity=opportunity,
             l1=l1,
+            resume_evidence=context.resume_evidence,
         )
         completion = _complete(
             source,
@@ -222,6 +224,7 @@ def build_hermes_proxy_evaluation_handler(
             preferences=context.preferences,
             opportunity=opportunity,
             prior_evaluation=prior,
+            resume_evidence=context.resume_evidence,
         )
         completion = _complete(
             source,

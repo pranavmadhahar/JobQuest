@@ -701,6 +701,32 @@ def _normalize_request(request: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def build_proxy_handler_context(
+    *,
+    config: Any,
+    manifest: str | Path,
+    candidate: Mapping[str, Any],
+    preferences: Mapping[str, Any],
+) -> Any:
+    """Build the Hermes proxy handler context with shared resume evidence.
+
+    The shared loader is called once per run. If resume access fails, the
+    context carries an explicit UNAVAILABLE status so the evaluation prompt can
+    distinguish that from profile-only evidence.
+    """
+
+    from scripts.llm_adapters import HermesProxyHandlerContext
+    from scripts.resume_access import discovery_resume_context
+
+    return HermesProxyHandlerContext(
+        config=config,
+        manifest=manifest,
+        candidate=candidate,
+        preferences=preferences,
+        resume_evidence=discovery_resume_context(candidate),
+    )
+
+
 def build_dependencies(
     *,
     settings: Any | None = None,
@@ -1441,7 +1467,7 @@ def _run_request_body(
                     "the built-in Hermes proxy adapter requires both "
                     "handlers.l2 and handlers.evaluation to be 'hermes_proxy'"
                 )
-            context = HermesProxyHandlerContext(
+            context = build_proxy_handler_context(
                 config=hermes_config,
                 manifest=normalized["manifest"],
                 candidate=normalized["candidate"],
