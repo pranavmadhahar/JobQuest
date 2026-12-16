@@ -9,6 +9,8 @@ dependencies = [
     "google-api-python-client>=2.204.1",
     "google-auth>=2.63.5",
     "openpyxl>=3.1.5",
+    "python-docx>=1.1.2",
+    "pypdf>=5.0.0",
 ]
 
 [project.scripts]
