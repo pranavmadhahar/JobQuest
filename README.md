@@ -15,6 +15,7 @@ Designed for one candidate per installation, JobQuest acts as a personalized car
 JobQuest is designed to work within the Hermes Agent environment. If Hermes is already installed, you can get started by cloning the repository and asking Hermes to help configure the project for your needs.
 
 1. Install and configure [Hermes Agent](https://hermesagent.com/docs/getting-started/installation) following its installation instructions.
+
 2. Clone the JobQuest repository and enter the project directory:
 
    ```bash
@@ -30,9 +31,35 @@ JobQuest is designed to work within the Hermes Agent environment. If Hermes is a
 
 4. Ask Hermes to inspect the project, guide you through its setup requirements, initialize your local configuration and personalize JobQuest according to your career goals, experience, preferences and requirements.
 
-Hermes can guide you through the setup process, explain configuration choices and help prepare the project for use. Review and approve configuration changes and external integrations before activating them.
+#### Personalization and configuration
+
+JobQuest uses two principal configuration files:
+
+- **`candidate.yaml`** — describes the candidate's background, education, employment history, experience, skills and other relevant evidence.
+- **`preferences.yaml`** — defines career goals, target roles, preferred locations, search preferences, matching requirements and other personalization settings.
+
+Example configurations are provided under `config/examples/`. Hermes can help prepare the local configuration files and guide you through their customization.
+
+**Resume access is also required.** The candidate's actual resume must be accessible through Google Drive so JobQuest can use it as a complementary evidence source alongside candidate.yaml. The YAML may contain additional context and preferences; it does not replace the resume. Google Drive access and the required authorization must be configured before this capability can be used.
+
+#### External services and credentials
+
+Normal operational use requires PostgreSQL. External integrations require their own configuration and credentials, depending on the capabilities you intend to activate:
+
+- **Job discovery:** Jooble requires an API key. Naukri and Indeed use an Apify API token. Adzuna credentials are supported but its integration is disabled by default.
+- **Google Drive (resume access):** Requires a Google Cloud project, the Google Drive API enabled, and project-owned Google OAuth credentials and authorization. The candidate's actual resume must be accessible through Google Drive so JobQuest can use it alongside the candidate configuration as a complementary source of candidate information.
+- **Google Sheets:** Requires a Google Cloud project, the Google Sheets API enabled, and project-owned Google OAuth credentials and authorization.
+- **Gmail:** Optional and disabled by default. It requires a separate project-owned Gmail OAuth configuration and authorization. Email delivery is explicitly requested and never runs automatically.
+
+Keep API keys, OAuth credentials, tokens, database passwords and other secrets in the private local `.env` file or designated protected files. Never commit them to the repository or share them in chat.
+
+See the [Installation and Configuration](#installation-and-configuration), [Google Workspace Credentials](docs/jobquest-google-workspace-credentials.md) and [Gmail API and Workflow](docs/jobquest-v1-gmail-api.md) documentation for detailed setup instructions.
+
+Hermes can guide you through the setup process, explain configuration choices and help prepare the project for use. Review and approve configuration changes and external integrations before activating them. Do not authorize paid Apify Actor execution or other chargeable services without reviewing the associated costs.
 
 For manual installation, database setup, configuration details and verification procedures, see the sections below.
+
+The current default configuration is designed to avoid chargeable usage: it does not automatically initiate paid Apify Actor runs, and uses the configured free-tier model. However, external service pricing and account limits may vary. Review provider pricing and usage policies before enabling optional services or authorizing chargeable operations.
 
 ## Contents
 
