@@ -22,7 +22,7 @@ from scripts.jobquest_run import (
     run_request,
 )
 from scripts.llm_hermes import HermesProxyConfig
-from scripts.llm_calls import JsonLLMCallLedger
+from scripts.llm_calls import JsonLLMCallLedger, LLMCallLedger
 from scripts.opportunity_repository import (
     InMemoryOpportunityRepository,
     JsonOpportunityRepository,
@@ -230,8 +230,16 @@ class _CountingConnection(FakeConnection):
     def __init__(self) -> None:
         super().__init__()
         self.close_calls = 0
+        self.events: list[str] = []
+
+    def commit(self) -> None:
+        self.events.append("commit")
+
+    def rollback(self) -> None:
+        self.events.append("rollback")
 
     def close(self) -> None:
+        self.events.append("close")
         self.close_calls += 1
 
 
@@ -607,6 +615,7 @@ def test_connection_cleanup_on_success_and_failure(
     assert exit_code == 0
     assert output["ok"] is True
     assert connection.close_calls == 1
+    assert connection.events == ["commit", "close"]
 
     failing_connection = _CountingConnection()
     failing_dependencies = PipelineDependencies(
@@ -627,6 +636,27 @@ def test_connection_cleanup_on_success_and_failure(
     assert exit_code == 6
     assert output["ok"] is False
     assert failing_connection.close_calls == 1
+    assert failing_connection.events == ["rollback", "close"]
+
+
+def test_run_request_does_not_commit_or_close_caller_owned_connection(
+    tmp_path: Path,
+) -> None:
+    connection = _CountingConnection()
+    dependencies = PipelineDependencies(
+        connection=connection,
+        owns_connection=False,
+    )
+    output, exit_code = run_request(
+        _request(tmp_path),
+        dependencies=dependencies,
+        pipeline_runner=lambda **kwargs: _result(),
+        l2_handler=_approved_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+    assert exit_code == 0
+    assert output["ok"] is True
+    assert connection.events == []
 
 
 def test_exit_codes_map_to_completed_partial_and_failed(
@@ -1310,6 +1340,68 @@ def test_invalid_configuration_files_fail_closed(
     )
     assert exit_code == 5
     assert output["ok"] is False
+
+class _IdentityOnlyPostgresOpportunityRepository(PostgresOpportunityRepository):
+    """Simulate the historical Postgres return shape: identity columns only."""
+
+    def upsert_raw_listing(self, raw: Mapping[str, Any]) -> dict[str, Any]:
+        saved = super().upsert_raw_listing(raw)
+        return {
+            key: saved.get(key)
+            for key in ("raw_listing_id", "identity_status", "linked_opportunity_id")
+        }
+
+
+def test_distinct_raw_listings_produce_populated_opportunities(tmp_path: Path) -> None:
+    manifest = _resolve_existing_manifest(tmp_path)
+    connection = _CountingConnection()
+    repository = _IdentityOnlyPostgresOpportunityRepository(connection)
+    dependencies = PipelineDependencies(
+        opportunity_repository=repository,
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=False,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+    second = _raw("2")
+    second.update(
+        {
+            "job_title": "Designer",
+            "company": "Beta",
+            "canonical_url": "https://example.com/jobs/2",
+        }
+    )
+
+    result = run_pipeline(
+        run_id="run-raw-integrity",
+        raw_listings=[_raw("1"), second],
+        candidate={"schema_version": 1},
+        preferences={},
+        manifest=str(manifest),
+        dependencies=dependencies,
+        l2_handler=_approved_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+
+    opportunities = {
+        opportunity["canonical_url"]: opportunity
+        for opportunity in connection.opportunities.values()
+    }
+    assert len(opportunities) == 2
+    first = opportunities["https://example.com/jobs/1"]
+    second_opportunity = opportunities["https://example.com/jobs/2"]
+    assert first["job_title"] == "Engineer"
+    assert first["company"] == "Acme"
+    assert first["description"] == "Python FastAPI PostgreSQL"
+    assert second_opportunity["job_title"] == "Designer"
+    assert second_opportunity["company"] == "Beta"
+    assert second_opportunity["description"] == "Python FastAPI PostgreSQL"
+    assert result.status == "Completed"
+    assert result.errors == []
+    assert result.coverage["confirmed_opportunities"] == 2
+
 
 def test_direct_pipeline_rejects_offline_defaults_in_operational_mode(
     tmp_path: Path,

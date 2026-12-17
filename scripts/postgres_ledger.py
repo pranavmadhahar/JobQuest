@@ -124,6 +124,9 @@ class PostgresLLMCallLedger(LLMCallLedger):
             scope=_text(row.get("scope")),
             purpose=_text(row.get("purpose")),
             model=_text(row.get("model")),
+            provider=_text(row.get("provider")),
+            logical_call_id=_text(row.get("logical_call_id")) or _text(row.get("call_id")),
+            attempt=int(row.get("attempt") or 1),
             prompt_hash=_text(row.get("prompt_hash")),
             input_hash=_text(row.get("input_hash")),
             output_hash=_text(row.get("output_hash")),
@@ -138,6 +141,9 @@ class PostgresLLMCallLedger(LLMCallLedger):
             cost_known=bool(row.get("cost_known")),
             error_category=_text(row.get("error_category")),
             error_message=_text(row.get("error_message")),
+            error_details=_json_mapping(row.get("error_details")),
+            retry_after_seconds=_number(row.get("retry_after_seconds")),
+            next_eligible_at=_text(row.get("next_eligible_at")),
             idempotency_key=_text(row.get("idempotency_key")),
             started_at=_text(row.get("started_at")),
             completed_at=_text(row.get("completed_at")),
@@ -148,10 +154,12 @@ class PostgresLLMCallLedger(LLMCallLedger):
     def _load(self) -> None:
         rows = self._fetch_all(
             """
-            SELECT call_id, stage, scope, purpose, model, prompt_hash, input_hash,
-                   output_hash, status, tokens_input, tokens_output, cost, cost_known,
-                   error_category, error_message, idempotency_key, started_at,
-                   completed_at, request_snapshot, response_snapshot
+            SELECT call_id, stage, scope, purpose, model, provider, logical_call_id,
+                   attempt, prompt_hash, input_hash, output_hash, status,
+                   tokens_input, tokens_output, cost, cost_known, error_category,
+                   error_message, error_details, retry_after_seconds,
+                   next_eligible_at, idempotency_key, started_at, completed_at,
+                   request_snapshot, response_snapshot
             FROM llm_calls
             """
         )
@@ -177,6 +185,9 @@ class PostgresLLMCallLedger(LLMCallLedger):
         prompt_hash: str,
         input_hash: str,
         model: str = "",
+        provider: str = "",
+        logical_call_id: str | None = None,
+        attempt: int = 1,
         idempotency_key: str = "",
         request_snapshot: Mapping[str, Any] | None = None,
     ) -> LLMCall:
@@ -193,12 +204,13 @@ class PostgresLLMCallLedger(LLMCallLedger):
             cursor.execute(
                 """
                 INSERT INTO llm_calls (
-                    call_id, stage, scope, purpose, model, prompt_hash, input_hash,
-                    status, cost_known, idempotency_key, request_snapshot
+                    call_id, stage, scope, purpose, model, provider,
+                    logical_call_id, attempt, prompt_hash, input_hash, status,
+                    cost_known, idempotency_key, request_snapshot
                 )
                 VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, 'INTENT_PERSISTED', false,
-                    %s, %s::jsonb
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    'INTENT_PERSISTED', false, %s, %s::jsonb
                 )
                 ON CONFLICT (call_id) DO NOTHING
                 RETURNING call_id
@@ -209,6 +221,9 @@ class PostgresLLMCallLedger(LLMCallLedger):
                     scope,
                     purpose,
                     model,
+                    provider,
+                    logical_call_id or call_id,
+                    attempt,
                     prompt_hash,
                     input_hash,
                     # An empty idempotency key is not a usable key. Store NULL
@@ -239,6 +254,9 @@ class PostgresLLMCallLedger(LLMCallLedger):
             scope=scope,
             purpose=purpose,
             model=model,
+            provider=provider,
+            logical_call_id=logical_call_id or call_id,
+            attempt=attempt,
             prompt_hash=prompt_hash,
             input_hash=input_hash,
             idempotency_key=idempotency_key,
@@ -287,8 +305,13 @@ class PostgresLLMCallLedger(LLMCallLedger):
         tokens_output: int | None = None,
         cost: float | None = None,
         cost_known: bool = False,
+        model: str | None = None,
+        provider: str | None = None,
         response_snapshot: Mapping[str, Any] | None = None,
     ) -> LLMCall:
+        existing = self.calls.get(call_id)
+        effective_model = model if model is not None else (existing.model if existing else "")
+        effective_provider = provider if provider is not None else (existing.provider if existing else "")
         return self._transition(
             call_id,
             """
@@ -298,8 +321,13 @@ class PostgresLLMCallLedger(LLMCallLedger):
             tokens_output = %s,
             cost = %s,
             cost_known = %s,
+            model = %s,
+            provider = %s,
             error_category = NULL,
             error_message = NULL,
+            error_details = '{}'::jsonb,
+            retry_after_seconds = NULL,
+            next_eligible_at = NULL,
             completed_at = now(),
             response_snapshot = %s::jsonb
             """,
@@ -309,6 +337,8 @@ class PostgresLLMCallLedger(LLMCallLedger):
                 tokens_output,
                 cost,
                 bool(cost_known and cost is not None),
+                effective_model,
+                effective_provider,
                 _json_text(response_snapshot),
             ),
             where="status IN ('IN_FLIGHT', 'INTENT_PERSISTED')",
@@ -320,6 +350,7 @@ class PostgresLLMCallLedger(LLMCallLedger):
         *,
         error_category: str,
         error_message: str = "",
+        error_details: Mapping[str, Any] | None = None,
     ) -> LLMCall:
         return self._transition(
             call_id,
@@ -327,21 +358,60 @@ class PostgresLLMCallLedger(LLMCallLedger):
             status = 'FAILED_KNOWN',
             error_category = %s,
             error_message = %s,
+            error_details = %s::jsonb,
+            retry_after_seconds = NULL,
+            next_eligible_at = NULL,
             completed_at = now()
             """,
-            (error_category, error_message),
+            (error_category, error_message, _json_text(error_details)),
             where="status NOT IN ('SUCCEEDED', 'CACHED_REUSED')",
         )
 
-    def mark_interrupted(self, call_id: str, *, reason: str = "") -> LLMCall:
+    def mark_deferred(
+        self,
+        call_id: str,
+        *,
+        error_message: str,
+        error_details: Mapping[str, Any],
+        retry_after_seconds: float,
+        next_eligible_at: str,
+    ) -> LLMCall:
+        return self._transition(
+            call_id,
+            """
+            status = 'DEFERRED',
+            error_category = 'HTTP_429_RATE_LIMITED',
+            error_message = %s,
+            error_details = %s::jsonb,
+            retry_after_seconds = %s,
+            next_eligible_at = %s,
+            completed_at = now()
+            """,
+            (
+                error_message,
+                _json_text(error_details),
+                retry_after_seconds,
+                next_eligible_at,
+            ),
+            where="status IN ('IN_FLIGHT', 'INTENT_PERSISTED')",
+        )
+
+    def mark_interrupted(
+        self,
+        call_id: str,
+        *,
+        reason: str = "",
+        error_details: Mapping[str, Any] | None = None,
+    ) -> LLMCall:
         return self._transition(
             call_id,
             """
             status = 'INTERRUPTED/UNCERTAIN',
             error_message = %s,
+            error_details = %s::jsonb,
             completed_at = now()
             """,
-            (reason,),
+            (reason, _json_text(error_details)),
             where="status NOT IN ('SUCCEEDED', 'CACHED_REUSED')",
         )
 

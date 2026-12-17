@@ -14,7 +14,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+import random
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -37,16 +38,22 @@ from .gmail import (
 from .jobquest_db import (
     DatabaseError,
     close,
+    commit,
     connect,
     load_database_settings,
+    rollback,
 )
 from .llm_calls import (
     JsonLLMCallLedger,
+    LLMCallDeferred,
     LLMCallError,
     LLMCallLedger,
+    LLMCallProviderError,
+    LLMCallRateLimited,
     LLMCallUncertain,
     UNCERTAIN_STATUSES,
 )
+from .llm_retry import retry_delay_seconds
 from .normalization import normalize_raw_listing
 from .opportunity_repository import (
     InMemoryOpportunityRepository,
@@ -88,6 +95,10 @@ from .verification import (
 
 LLMHandler = Callable[..., Mapping[str, Any]]
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MAX_LLM_ATTEMPTS_PER_TASK = 4
+MAX_LLM_TOTAL_WAIT_SECONDS = 3600.0
+LLM_RETRY_BASE_SECONDS = 5.0
+LLM_RETRY_DELAY_CAP_SECONDS = 60.0
 
 
 class HandlerConfigurationError(ValueError):
@@ -310,49 +321,226 @@ def _ledger_invoke(
     purpose: str,
     input_value: Mapping[str, Any],
     invoke: Callable[[], Mapping[str, Any]],
+    connection: Any | None = None,
+    checkpoint: Callable[[], None] | None = None,
+    now: datetime | None = None,
 ) -> Mapping[str, Any]:
-    """Run a deterministic LLM call through the ledger with idempotency.
+    """Invoke one logical LLM task with durable, reset-aware attempts.
 
-    A succeeded ledger entry is reused from its response snapshot. An
-    interrupted/in-flight entry raises LLMCallUncertain; the caller must
-    reconcile or require approval, never blind-retry.
+    Hermes owns each provider request, its internal retry policy, and fallback
+    routing. JobQuest never sleeps/retries a 429 in the active run: it records a
+    DEFERRED attempt and returns Partial until the provider's eligible time.
     """
 
-    existing = ledger.get(call_id) if ledger is not None else None
-    if existing is not None and existing.status == "SUCCEEDED":
-        if not existing.response_snapshot:
-            raise LLMCallError(f"LLM call {call_id} succeeded without a response snapshot")
-        return dict(existing.response_snapshot)
-    if existing is not None and existing.status in UNCERTAIN_STATUSES:
-        raise LLMCallUncertain(f"LLM call {call_id} is uncertain; reconcile before retry")
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
 
-    if ledger is not None:
-        ledger.record_intent(
-            call_id=call_id,
-            stage=stage,
-            scope=scope,
-            purpose=purpose,
-            prompt_hash=_stable_hash({"stage": stage, "scope": scope}),
-            input_hash=_stable_hash(input_value),
-            idempotency_key=call_id,
+    attempts = ledger.attempts_for(scope, call_id) if ledger is not None else []
+    successful = next(
+        (
+            attempt
+            for attempt in reversed(attempts)
+            if attempt.status in {"SUCCEEDED", "CACHED_REUSED"}
+        ),
+        None,
+    )
+    if successful is not None:
+        if not successful.response_snapshot:
+            raise LLMCallError(
+                f"LLM call {successful.call_id} succeeded without a response snapshot"
+            )
+        return dict(successful.response_snapshot)
+
+    latest = attempts[-1] if attempts else None
+    if latest is not None and latest.status in UNCERTAIN_STATUSES | {"INTENT_PERSISTED"}:
+        raise LLMCallUncertain(
+            f"LLM call {call_id} is uncertain; reconcile before retry",
+            provider_error=latest.error_details,
         )
-        ledger.mark_in_flight(call_id)
+
+    attempt_number = 1
+    if latest is not None:
+        if latest.status == "DEFERRED":
+            due_text = latest.next_eligible_at
+            total_wait = sum(
+                float(item.retry_after_seconds or 0.0)
+                for item in attempts
+                if item.status == "DEFERRED"
+            )
+            if total_wait >= MAX_LLM_TOTAL_WAIT_SECONDS:
+                raise LLMCallDeferred(
+                    f"LLM call {call_id} exhausted its total retry-wait budget",
+                    logical_call_id=call_id,
+                    next_eligible_at=due_text,
+                    retry_after_seconds=float(latest.retry_after_seconds or 0.0),
+                    attempt=latest.attempt,
+                    error_details=latest.error_details,
+                    retry_exhausted=True,
+                )
+            try:
+                due = datetime.fromisoformat(due_text.replace("Z", "+00:00"))
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                raise LLMCallDeferred(
+                    f"LLM call {call_id} has invalid deferred eligibility metadata",
+                    logical_call_id=call_id,
+                    next_eligible_at=due_text,
+                    retry_after_seconds=float(latest.retry_after_seconds or 0.0),
+                    attempt=latest.attempt,
+                    error_details=latest.error_details,
+                    retry_exhausted=True,
+                )
+            if latest.error_details.get("retry_exhausted") or latest.attempt >= MAX_LLM_ATTEMPTS_PER_TASK:
+                raise LLMCallDeferred(
+                    f"LLM call {call_id} exhausted its bounded retry attempts",
+                    logical_call_id=call_id,
+                    next_eligible_at=due_text,
+                    retry_after_seconds=float(latest.retry_after_seconds or 0.0),
+                    attempt=latest.attempt,
+                    error_details=latest.error_details,
+                    retry_exhausted=True,
+                )
+            if current < due.astimezone(timezone.utc):
+                raise LLMCallDeferred(
+                    f"LLM call {call_id} is deferred until {due_text}",
+                    logical_call_id=call_id,
+                    next_eligible_at=due_text,
+                    retry_after_seconds=float(latest.retry_after_seconds or 0.0),
+                    attempt=latest.attempt,
+                    error_details=latest.error_details,
+                )
+            attempt_number = latest.attempt + 1
+        elif latest.status == "FAILED_KNOWN":
+            raise LLMCallError(
+                f"LLM call {call_id} has a known non-retryable failure: "
+                f"{latest.error_category or latest.error_message}"
+            )
+        else:
+            raise LLMCallError(
+                f"LLM call {call_id} cannot resume from status {latest.status}"
+            )
+
+    attempt_call_id = (
+        call_id if attempt_number == 1 else f"{call_id}:attempt:{attempt_number}"
+    )
+    active_connection = connection
+    if active_connection is None and ledger is not None:
+        active_connection = getattr(ledger, "connection", None)
+
+    def persist_checkpoint() -> None:
+        if checkpoint is not None:
+            checkpoint()
+        if active_connection is not None:
+            commit(active_connection)
+
+    def persist_ledger_outcome() -> None:
+        if active_connection is not None:
+            commit(active_connection)
+        if checkpoint is not None:
+            checkpoint()
+            if active_connection is not None:
+                commit(active_connection)
 
     if budget is not None:
         budget.reserve()
 
     try:
+        if ledger is not None:
+            ledger.record_intent(
+                call_id=attempt_call_id,
+                stage=stage,
+                scope=scope,
+                purpose=purpose,
+                prompt_hash=_stable_hash({"stage": stage, "scope": scope}),
+                input_hash=_stable_hash(input_value),
+                logical_call_id=call_id,
+                attempt=attempt_number,
+                idempotency_key=attempt_call_id,
+                request_snapshot={
+                    "logical_call_id": call_id,
+                    "attempt": attempt_number,
+                    "input": dict(input_value),
+                },
+            )
+            ledger.mark_in_flight(attempt_call_id)
+            persist_checkpoint()
+
         payload = invoke()
+    except LLMCallRateLimited as exc:
+        provider_delay = retry_delay_seconds(exc.headers, exc.body, now=current)
+        if provider_delay is None or provider_delay <= 0:
+            base = min(
+                LLM_RETRY_BASE_SECONDS * (2 ** max(0, attempt_number - 1)),
+                LLM_RETRY_DELAY_CAP_SECONDS,
+            )
+            scheduled_delay = max(0.5, min(LLM_RETRY_DELAY_CAP_SECONDS, base * random.uniform(0.75, 1.25)))
+        else:
+            scheduled_delay = provider_delay
+        next_eligible = (current + timedelta(seconds=scheduled_delay)).isoformat()
+        details = exc.to_dict()
+        details["provider_retry_after_seconds"] = provider_delay
+        details["scheduled_retry_after_seconds"] = scheduled_delay
+        exhausted = attempt_number >= MAX_LLM_ATTEMPTS_PER_TASK
+        details["retry_exhausted"] = exhausted
+        if ledger is not None:
+            try:
+                ledger.mark_deferred(
+                    attempt_call_id,
+                    error_message=str(exc),
+                    error_details=details,
+                    retry_after_seconds=scheduled_delay,
+                    next_eligible_at=next_eligible,
+                )
+                persist_ledger_outcome()
+            except Exception as ledger_exc:
+                raise ledger_exc from exc
+        if budget is not None:
+            budget.release()
+        raise LLMCallDeferred(
+            f"LLM call {call_id} was rate limited; deferred until {next_eligible}",
+            logical_call_id=call_id,
+            next_eligible_at=next_eligible,
+            retry_after_seconds=scheduled_delay,
+            attempt=attempt_number,
+            error_details=details,
+            retry_exhausted=exhausted,
+        ) from exc
+    except LLMCallUncertain as exc:
+        if ledger is not None:
+            try:
+                ledger.mark_interrupted(
+                    attempt_call_id,
+                    reason=str(exc),
+                    error_details=exc.provider_error,
+                )
+                persist_ledger_outcome()
+            except Exception as ledger_exc:
+                raise ledger_exc from exc
+        if budget is not None:
+            budget.release()
+        raise
     except Exception as exc:
         if ledger is not None:
             try:
-                ledger.mark_failed(
-                    call_id,
-                    error_category=type(exc).__name__,
-                    error_message=str(exc),
+                details = exc.to_dict() if isinstance(exc, LLMCallProviderError) else {}
+                category = (
+                    f"HTTP_{exc.http_status}"
+                    if isinstance(exc, LLMCallProviderError) and exc.http_status is not None
+                    else type(exc).__name__
                 )
-            except Exception:
-                pass
+                ledger.mark_failed(
+                    attempt_call_id,
+                    error_category=category,
+                    error_message=str(exc),
+                    error_details=details,
+                )
+                persist_ledger_outcome()
+            except Exception as ledger_exc:
+                raise ledger_exc from exc
         if budget is not None:
             budget.release()
         raise
@@ -360,14 +548,41 @@ def _ledger_invoke(
     if ledger is not None:
         cost = payload.get("cost") if isinstance(payload, Mapping) else None
         cost_known = bool(payload.get("cost_known")) if isinstance(payload, Mapping) else False
+        model = payload.get("model") if isinstance(payload, Mapping) else None
+        provider = payload.get("provider") if isinstance(payload, Mapping) else None
         ledger.mark_succeeded(
-            call_id,
+            attempt_call_id,
             output_hash=_stable_hash(payload),
             cost=cost,
             cost_known=cost_known,
+            model=str(model) if model else None,
+            provider=str(provider) if provider else None,
             response_snapshot=payload,
         )
+        persist_ledger_outcome()
     return payload
+
+
+def _merge_raw_listing_result(
+    normalized: Mapping[str, Any],
+    saved: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the full normalized listing plus identity columns from a repository.
+
+    Some PostgreSQL implementations return only the identity columns from an
+    upsert. The pipeline must not rebuild an opportunity from that partial row;
+    it needs the original title/company/description/timestamps and the returned
+    identity linkage.
+    """
+
+    merged = dict(normalized)
+    for key in ("raw_listing_id", "identity_status", "linked_opportunity_id"):
+        if key in saved:
+            merged[key] = saved[key]
+    for key, value in saved.items():
+        if key not in merged:
+            merged[key] = value
+    return merged
 
 
 def _ensure_opportunity(
@@ -685,8 +900,9 @@ def run_pipeline(
 
     active = dependencies or _default_pipeline_dependencies()
     _validate_operational_dependencies(active)
+    owns_connection = bool(getattr(active, "owns_connection", False))
     try:
-        return _run_pipeline_impl(
+        result = _run_pipeline_impl(
             run_id=run_id,
             raw_listings=raw_listings,
             candidate=candidate,
@@ -700,8 +916,15 @@ def run_pipeline(
             policy_id=policy_id,
             allow_offline_handlers=allow_offline_handlers,
         )
+        if owns_connection:
+            commit(active.connection)
+        return result
+    except BaseException:
+        if owns_connection:
+            rollback(active.connection)
+        raise
     finally:
-        if getattr(active, "owns_connection", False):
+        if owns_connection:
             close(active.connection)
 
 
@@ -792,7 +1015,7 @@ def _run_pipeline_impl(
             retrieved_at=raw.get("retrieved_at") or raw.get("first_seen_at"),
         )
         saved = repository.upsert_raw_listing(normalized)
-        saved_raw.append(saved)
+        saved_raw.append(_merge_raw_listing_result(normalized, saved))
 
     # Create one conservative opportunity per raw identity key before resolving
     # the batch. Canonical URL and source posting ID are reliable; content hash
@@ -884,7 +1107,8 @@ def _run_pipeline_impl(
     mandatory_pending = False
     mandatory_failed = False
     opportunity_states: dict[str, dict[str, Any]] = {}
-    coverage: dict[str, Any] = {}
+    deferred_llm_calls: list[dict[str, Any]] = []
+    coverage: dict[str, Any] = {"deferred_llm_calls": deferred_llm_calls}
 
     if checkpoint is not None and checkpoint.get("status") == "Partial":
         stages.update(checkpoint.get("stages") or {})
@@ -924,7 +1148,12 @@ def _run_pipeline_impl(
         )
         mandatory_failed = bool(restored_coverage.get("mandatory_work_failed"))
 
-    def save_checkpoint(status: str, result: Mapping[str, Any] | None = None) -> None:
+    def save_checkpoint(
+        status: str,
+        result: Mapping[str, Any] | None = None,
+        *,
+        commit_after: bool = True,
+    ) -> None:
         if checkpoint_repository is None:
             return
         payload = checkpoint_payload(
@@ -945,6 +1174,10 @@ def _run_pipeline_impl(
                 candidate_id=candidate_id,
                 policy_id=policy_id,
             )
+        if commit_after and isinstance(
+            checkpoint_repository, PostgresRunCheckpointRepository
+        ):
+            commit(dependencies.connection)
 
     for opportunity in opportunities:
         opportunity_id = opportunity["opportunity_id"]
@@ -1012,6 +1245,10 @@ def _run_pipeline_impl(
                             "correction_reason": reason,
                         },
                         invoke=invoke_correction,
+                        connection=dependencies.connection,
+                        checkpoint=lambda: save_checkpoint(
+                            "Partial", commit_after=False
+                        ),
                     )
                     return validate_l2_payload(payload, l1)
                 except (ScreeningError, EvaluationError) as correction_exc:
@@ -1062,6 +1299,10 @@ def _run_pipeline_impl(
                             "l1": l1.to_dict(),
                         },
                         invoke=invoke_l2,
+                        connection=dependencies.connection,
+                        checkpoint=lambda: save_checkpoint(
+                            "Partial", commit_after=False
+                        ),
                     )
                     l2 = validate_l2_payload(payload, l1)
                     screening.record_l2(l2)
@@ -1176,6 +1417,10 @@ def _run_pipeline_impl(
                         purpose="preliminary_evaluation",
                         input_value={"opportunity": opportunity},
                         invoke=invoke_preliminary,
+                        connection=dependencies.connection,
+                        checkpoint=lambda: save_checkpoint(
+                            "Partial", commit_after=False
+                        ),
                     )
                     preliminary_record = build_evaluation_record(
                         preliminary_payload,
@@ -1324,6 +1569,10 @@ def _run_pipeline_impl(
                         purpose="final_evaluation",
                         input_value={"opportunity": opportunity, "preliminary": preliminary},
                         invoke=invoke_final,
+                        connection=dependencies.connection,
+                        checkpoint=lambda: save_checkpoint(
+                            "Partial", commit_after=False
+                        ),
                     )
                     final_record = build_evaluation_record(
                         final_payload,

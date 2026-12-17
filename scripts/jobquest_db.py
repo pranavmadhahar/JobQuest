@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = "0003"
+SCHEMA_VERSION = "0004"
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 
 
@@ -139,14 +139,16 @@ def transaction(connection: Any) -> Iterator[Any]:
 
 def commit(connection: Any) -> None:
     commit_method = getattr(connection, "commit", None)
-    if callable(commit_method):
-        commit_method()
+    if not callable(commit_method):
+        raise DatabaseError("PostgreSQL connection does not provide commit()")
+    commit_method()
 
 
 def rollback(connection: Any) -> None:
     rollback_method = getattr(connection, "rollback", None)
-    if callable(rollback_method):
-        rollback_method()
+    if not callable(rollback_method):
+        raise DatabaseError("PostgreSQL connection does not provide rollback()")
+    rollback_method()
 
 
 def close(connection: Any) -> None:

@@ -21,6 +21,7 @@ LLMCALL_STATUSES = {
     "IN_FLIGHT",
     "SUCCEEDED",
     "FAILED_KNOWN",
+    "DEFERRED",
     "INTERRUPTED/UNCERTAIN",
     "INVALID_OUTPUT",
     "REJECTED",
@@ -35,7 +36,74 @@ class LLMCallError(ValueError):
 
 
 class LLMCallUncertain(RuntimeError):
-    """Raised when a ledger call is uncertain and must not be blindly retried."""
+    """Raised when a request may have reached the provider without a confirmed result."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider_error: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.provider_error = dict(provider_error or {})
+        super().__init__(message)
+
+
+class LLMCallProviderError(RuntimeError):
+    """Known provider response preserved across the Hermes bridge."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        headers: Mapping[str, str] | None = None,
+        body: Mapping[str, Any] | str | None = None,
+        provider: str = "",
+        model: str = "",
+    ) -> None:
+        self.http_status = http_status
+        self.headers = dict(headers or {})
+        self.body = dict(body) if isinstance(body, Mapping) else body
+        self.provider = provider
+        self.model = model
+        super().__init__(message)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "http_status": self.http_status,
+            "headers": dict(self.headers),
+            "body": self.body,
+            "provider": self.provider,
+            "model": self.model,
+            "message": str(self),
+        }
+
+
+class LLMCallRateLimited(LLMCallProviderError):
+    """Confirmed HTTP 429 rejection with provider reset metadata."""
+
+
+class LLMCallDeferred(RuntimeError):
+    """A rate-limited logical call is persisted but not yet eligible to retry."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        logical_call_id: str,
+        next_eligible_at: str,
+        retry_after_seconds: float,
+        attempt: int,
+        error_details: Mapping[str, Any] | None = None,
+        retry_exhausted: bool = False,
+    ) -> None:
+        self.logical_call_id = logical_call_id
+        self.next_eligible_at = next_eligible_at
+        self.retry_after_seconds = retry_after_seconds
+        self.attempt = attempt
+        self.error_details = dict(error_details or {})
+        self.retry_exhausted = bool(retry_exhausted)
+        super().__init__(message)
 
 
 def utc_now() -> str:
@@ -49,6 +117,9 @@ class LLMCall:
     scope: str
     purpose: str
     model: str = ""
+    provider: str = ""
+    logical_call_id: str = ""
+    attempt: int = 1
     prompt_hash: str = ""
     input_hash: str = ""
     output_hash: str = ""
@@ -59,6 +130,9 @@ class LLMCall:
     cost_known: bool = False
     error_category: str = ""
     error_message: str = ""
+    error_details: dict[str, Any] = field(default_factory=dict)
+    retry_after_seconds: float | None = None
+    next_eligible_at: str = ""
     idempotency_key: str = ""
     started_at: str = ""
     completed_at: str = ""
@@ -70,6 +144,12 @@ class LLMCall:
             raise LLMCallError(f"invalid LLM call status: {self.status}")
         if not self.call_id or not self.stage or not self.scope:
             raise LLMCallError("call_id, stage, and scope are required")
+        if not self.logical_call_id:
+            self.logical_call_id = self.call_id
+        if isinstance(self.attempt, bool) or not isinstance(self.attempt, int) or self.attempt < 1:
+            raise LLMCallError("attempt must be a positive integer")
+        if self.retry_after_seconds is not None and self.retry_after_seconds < 0:
+            raise LLMCallError("retry_after_seconds cannot be negative")
         if not self.prompt_hash or not self.input_hash:
             raise LLMCallError("prompt_hash and input_hash are required")
         if self.cost is not None and self.cost < 0:
@@ -84,6 +164,9 @@ class LLMCall:
             "scope": self.scope,
             "purpose": self.purpose,
             "model": self.model,
+            "provider": self.provider,
+            "logical_call_id": self.logical_call_id,
+            "attempt": self.attempt,
             "prompt_hash": self.prompt_hash,
             "input_hash": self.input_hash,
             "output_hash": self.output_hash,
@@ -94,6 +177,9 @@ class LLMCall:
             "cost_known": self.cost_known,
             "error_category": self.error_category,
             "error_message": self.error_message,
+            "error_details": dict(self.error_details),
+            "retry_after_seconds": self.retry_after_seconds,
+            "next_eligible_at": self.next_eligible_at,
             "idempotency_key": self.idempotency_key,
             "started_at": self.started_at,
             "completed_at": self.completed_at,
@@ -125,6 +211,17 @@ class LLMCallLedger:
             None,
         )
 
+    def attempts_for(self, scope: str, logical_call_id: str) -> list[LLMCall]:
+        return sorted(
+            (
+                call
+                for call in self.calls.values()
+                if call.scope == scope
+                and call.logical_call_id == logical_call_id
+            ),
+            key=lambda call: call.attempt,
+        )
+
     def to_dict(self) -> list[dict[str, Any]]:
         return [call.to_dict() for call in self.calls.values()]
 
@@ -146,6 +243,9 @@ class LLMCallLedger:
         prompt_hash: str,
         input_hash: str,
         model: str = "",
+        provider: str = "",
+        logical_call_id: str | None = None,
+        attempt: int = 1,
         idempotency_key: str = "",
         request_snapshot: Mapping[str, Any] | None = None,
     ) -> LLMCall:
@@ -157,6 +257,9 @@ class LLMCallLedger:
             scope=scope,
             purpose=purpose,
             model=model,
+            provider=provider,
+            logical_call_id=logical_call_id or call_id,
+            attempt=attempt,
             prompt_hash=prompt_hash,
             input_hash=input_hash,
             idempotency_key=idempotency_key,
@@ -181,6 +284,8 @@ class LLMCallLedger:
         tokens_output: int | None = None,
         cost: float | None = None,
         cost_known: bool = False,
+        model: str | None = None,
+        provider: str | None = None,
         response_snapshot: Mapping[str, Any] | None = None,
     ) -> LLMCall:
         call = self._get(call_id)
@@ -192,6 +297,15 @@ class LLMCallLedger:
         call.tokens_output = tokens_output
         call.cost = cost
         call.cost_known = bool(cost_known and cost is not None)
+        if model is not None:
+            call.model = model
+        if provider is not None:
+            call.provider = provider
+        call.error_category = ""
+        call.error_message = ""
+        call.error_details = {}
+        call.retry_after_seconds = None
+        call.next_eligible_at = ""
         call.completed_at = utc_now()
         if response_snapshot is not None:
             call.response_snapshot = dict(response_snapshot)
@@ -203,6 +317,7 @@ class LLMCallLedger:
         *,
         error_category: str,
         error_message: str = "",
+        error_details: Mapping[str, Any] | None = None,
     ) -> LLMCall:
         call = self._get(call_id)
         if call.status in {"SUCCEEDED", "CACHED_REUSED"}:
@@ -210,6 +325,32 @@ class LLMCallLedger:
         call.status = "FAILED_KNOWN"
         call.error_category = error_category
         call.error_message = error_message
+        call.error_details = dict(error_details or {})
+        call.retry_after_seconds = None
+        call.next_eligible_at = ""
+        call.completed_at = utc_now()
+        return call
+
+    def mark_deferred(
+        self,
+        call_id: str,
+        *,
+        error_message: str,
+        error_details: Mapping[str, Any],
+        retry_after_seconds: float,
+        next_eligible_at: str,
+    ) -> LLMCall:
+        call = self._get(call_id)
+        if call.status not in {"IN_FLIGHT", "INTENT_PERSISTED"}:
+            raise LLMCallError(f"cannot defer from {call.status}")
+        if retry_after_seconds < 0 or not next_eligible_at:
+            raise LLMCallError("deferred calls require a non-negative delay and next eligible time")
+        call.status = "DEFERRED"
+        call.error_category = "HTTP_429_RATE_LIMITED"
+        call.error_message = error_message
+        call.error_details = dict(error_details)
+        call.retry_after_seconds = float(retry_after_seconds)
+        call.next_eligible_at = next_eligible_at
         call.completed_at = utc_now()
         return call
 
@@ -218,12 +359,14 @@ class LLMCallLedger:
         call_id: str,
         *,
         reason: str = "",
+        error_details: Mapping[str, Any] | None = None,
     ) -> LLMCall:
         call = self._get(call_id)
         if call.status in {"SUCCEEDED", "CACHED_REUSED"}:
             raise LLMCallError(f"cannot interrupt {call.status}")
         call.status = "INTERRUPTED/UNCERTAIN"
         call.error_message = reason
+        call.error_details = dict(error_details or {})
         call.completed_at = utc_now()
         return call
 
@@ -367,6 +510,11 @@ class JsonLLMCallLedger(LLMCallLedger):
 
     def mark_failed(self, *args: Any, **kwargs: Any) -> LLMCall:
         call = super().mark_failed(*args, **kwargs)
+        self._save()
+        return call
+
+    def mark_deferred(self, *args: Any, **kwargs: Any) -> LLMCall:
+        call = super().mark_deferred(*args, **kwargs)
         self._save()
         return call
 

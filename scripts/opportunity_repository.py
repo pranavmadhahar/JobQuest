@@ -928,13 +928,12 @@ class PostgresOpportunityRepository:
             ),
         )
         row = self._fetch_one(
-            "SELECT raw_listing_id, identity_status, linked_opportunity_id "
-            "FROM raw_listings WHERE ingest_key = %s",
+            "SELECT raw_listing_id FROM raw_listings WHERE ingest_key = %s",
             (ingest_key,),
         )
         if row is None:
             raise RepositoryError("raw listing upsert did not return a row")
-        return row
+        return self._fetch_raw(str(row["raw_listing_id"]))
 
     def _fetch_raw(self, raw_listing_id: str) -> dict[str, Any]:
         row = self._fetch_one(

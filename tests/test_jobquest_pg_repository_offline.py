@@ -435,6 +435,22 @@ def test_postgres_repository_upsert_raw_and_opportunity() -> None:
     )
 
 
+def test_postgres_upsert_raw_listing_returns_full_normalized_row() -> None:
+    connection = FakeConnection()
+    repository = PostgresOpportunityRepository(connection)
+
+    raw = repository.upsert_raw_listing(_raw())
+
+    assert raw["raw_listing_id"] == "raw_1"
+    assert raw["ingest_key"] == "ingest_1"
+    assert raw["job_title"] == "Engineer"
+    assert raw["company"] == "Acme"
+    assert raw["description"] == "Python role"
+    assert raw["content_hash"] == "hash_1"
+    assert raw["source_posting_id"] == "123"
+    assert raw["canonical_url"] == "https://example.com/jobs/1"
+
+
 def test_postgres_repository_resolves_linked_raw_listing() -> None:
     connection = FakeConnection()
     repository = PostgresOpportunityRepository(connection)

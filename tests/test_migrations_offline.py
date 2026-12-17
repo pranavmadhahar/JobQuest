@@ -130,13 +130,13 @@ def test_check_on_missing_schema_migrations_does_not_create() -> None:
     assert connection.created_schema_migrations == 0
 
 
-def test_fresh_install_applies_0001_to_0003() -> None:
+def test_fresh_install_applies_0001_to_0004() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
 
     assert apply(connection, migrations) == 0
-    assert connection.executed_migrations == ["0001", "0002", "0003"]
-    assert set(connection.applied) == {"0001", "0002", "0003"}
+    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
+    assert set(connection.applied) == {"0001", "0002", "0003", "0004"}
     assert connection.applied["0002"]["checksum"] == checksum(
         MIGRATIONS / "0002_linked_opportunity_fk.sql"
     )
@@ -154,8 +154,8 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
     assert connection.executed_migrations == ["0001"]
 
     assert apply(connection, migrations) == 0
-    assert connection.executed_migrations == ["0001", "0002", "0003"]
-    assert set(connection.applied) == {"0001", "0002", "0003"}
+    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
+    assert set(connection.applied) == {"0001", "0002", "0003", "0004"}
 
 
 def test_0002_is_forward_only_and_has_no_down_file() -> None:
@@ -228,6 +228,26 @@ def test_0003_corrects_superseded_by_columns() -> None:
     assert "0002_linked_opportunity_fk.sql" not in sql
 
 
+def test_0004_records_attempts_and_deferred_retry_state() -> None:
+    sql = (MIGRATIONS / "0004_llm_call_attempts_and_deferred.sql").read_text(
+        encoding="utf-8"
+    ).lower()
+
+    for required in (
+        "logical_call_id",
+        "attempt integer",
+        "provider text",
+        "error_details jsonb",
+        "retry_after_seconds",
+        "next_eligible_at",
+        "'deferred'",
+        "llm_calls_logical_attempt_unique",
+    ):
+        assert required in sql
+    assert "truncate" not in sql
+    assert "drop table" not in sql
+
+
 def test_dry_run_does_not_execute_0002() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
@@ -273,7 +293,7 @@ def test_apply_fails_closed_on_changed_applied_checksum() -> None:
     try:
         changed = [(version, tampered)] + migrations[1:]
         assert apply(connection, changed) == 2
-        assert connection.executed_migrations == ["0001", "0002", "0003"]
+        assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
     finally:
         tampered.unlink(missing_ok=True)
 
@@ -285,7 +305,7 @@ def test_apply_fails_closed_on_extra_applied_version() -> None:
 
     reduced = migrations[1:]
     assert apply(connection, reduced) == 2
-    assert connection.executed_migrations == ["0001", "0002", "0003"]
+    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
 
 
 def test_downgrade_requires_confirmation() -> None:

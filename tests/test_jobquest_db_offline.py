@@ -16,6 +16,8 @@ from scripts.jobquest_db import (
     DatabaseError,
     acquire_run_lock,
     assert_schema_version,
+    commit,
+    rollback,
 )
 from scripts.llm_calls import LLMCallError
 from scripts.postgres_ledger import PostgresLLMCallLedger
@@ -82,10 +84,10 @@ def test_acquire_run_lock_uses_set_config_not_parameterized_set() -> None:
     assert "pg_try_advisory_lock" in sql_text
 
 
-def test_schema_version_matches_latest_migration() -> None:
+def test_schema_version_matches_final_migration() -> None:
     versions = [version for version, _ in discover_migrations(MIGRATIONS)]
 
-    assert SCHEMA_VERSION == "0003"
+    assert SCHEMA_VERSION == "0004"
     assert SCHEMA_VERSION == max(versions)
 
 
@@ -119,10 +121,17 @@ class _VersionConnection:
 
 
 def test_assert_schema_version_accepts_final_and_rejects_stale() -> None:
-    assert assert_schema_version(_VersionConnection("0003")) == "0003"
+    assert assert_schema_version(_VersionConnection("0004")) == "0004"
 
     with pytest.raises(DatabaseError):
-        assert_schema_version(_VersionConnection("0002"))
+        assert_schema_version(_VersionConnection("0003"))
+
+
+def test_commit_and_rollback_require_connection_methods() -> None:
+    with pytest.raises(DatabaseError, match="commit"):
+        commit(_VersionConnection("0003"))
+    with pytest.raises(DatabaseError, match="rollback"):
+        rollback(_VersionConnection("0003"))
 
 
 class _RecordingLedgerCursor:
@@ -186,7 +195,7 @@ def test_postgres_ledger_empty_idempotency_key_is_stored_as_null() -> None:
     ledger.record_intent(**{**base, "call_id": "call-2"})
 
     assert len(connection.inserts) == 2
-    assert all(params[7] is None for params in connection.inserts)
+    assert all(params[10] is None for params in connection.inserts)
 
 
 class _CheckpointCursor:

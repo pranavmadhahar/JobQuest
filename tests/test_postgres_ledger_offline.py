@@ -6,15 +6,20 @@ apply migrations, or call a provider.
 
 from __future__ import annotations
 
+import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 import pytest
 
 from scripts.llm_calls import (
     JsonLLMCallLedger,
+    LLMCallDeferred,
     LLMCallError,
+    LLMCallRateLimited,
     LLMCallUncertain,
+    LLMCallLedger,
 )
 from scripts.opportunity_repository import (
     JsonOpportunityRepository,
@@ -55,12 +60,19 @@ class _LedgerCursor:
                 "scope": params[2],
                 "purpose": params[3],
                 "model": params[4],
-                "prompt_hash": params[5],
-                "input_hash": params[6],
+                "provider": params[5],
+                "logical_call_id": params[6],
+                "attempt": params[7],
+                "prompt_hash": params[8],
+                "input_hash": params[9],
                 "status": "INTENT_PERSISTED",
                 "cost_known": False,
-                "idempotency_key": params[7],
-                "request_snapshot": params[8],
+                "idempotency_key": params[10],
+                "request_snapshot": json.loads(params[11]) if isinstance(params[11], str) else params[11],
+                "response_snapshot": {},
+                "error_details": {},
+                "retry_after_seconds": None,
+                "next_eligible_at": None,
             }
             call_id = str(row["call_id"])
             if call_id in self.connection.calls:
@@ -153,15 +165,16 @@ class _LedgerConnection:
     def __init__(self) -> None:
         self.calls: dict[str, dict[str, Any]] = {}
         self.closed = False
+        self.events: list[str] = []
 
     def cursor(self) -> _LedgerCursor:
         return _LedgerCursor(self)
 
     def commit(self) -> None:
-        return None
+        self.events.append("commit")
 
     def rollback(self) -> None:
-        return None
+        self.events.append("rollback")
 
     def close(self) -> None:
         self.closed = True
@@ -231,6 +244,127 @@ def test_postgres_ledger_restart_persists_and_deduplicates() -> None:
     )
     assert payload == {"outcome": "DEFER"}
     assert invocations == []
+
+
+def test_ledger_invocation_commits_intent_and_outcome_around_provider_call() -> None:
+    connection = _LedgerConnection()
+    ledger = PostgresLLMCallLedger(connection)
+    connection.events.clear()
+
+    def invoke() -> dict[str, Any]:
+        assert connection.events == ["checkpoint", "commit"]
+        connection.events.append("provider_call")
+        return {"outcome": "RETAIN"}
+
+    payload = _ledger_invoke(
+        ledger,
+        None,
+        call_id="call-durable",
+        stage="L2",
+        scope="run-durable",
+        purpose="contextual_screening",
+        input_value={"opportunity_id": "opp-durable"},
+        invoke=invoke,
+        connection=connection,
+        checkpoint=lambda: connection.events.append("checkpoint"),
+    )
+
+    assert payload == {"outcome": "RETAIN"}
+    assert connection.events == [
+        "checkpoint",
+        "commit",
+        "provider_call",
+        "commit",
+        "checkpoint",
+        "commit",
+    ]
+
+
+def test_rate_limited_call_is_deferred_then_retried_with_a_new_attempt_id() -> None:
+    ledger = LLMCallLedger()
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=timezone.utc)
+    calls: list[str] = []
+
+    def limited() -> dict[str, Any]:
+        calls.append("429")
+        raise LLMCallRateLimited(
+            "Hermes exhausted configured routing after HTTP 429",
+            http_status=429,
+            headers={"Retry-After": "60", "X-RateLimit-Reset-Requests": "30s"},
+            body={"error": {"code": "rate_limited"}},
+            provider="nous",
+            model="upstage/solar-mini-4-5:free",
+        )
+
+    with pytest.raises(LLMCallDeferred) as deferred:
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="l2:opp-1:policy-1",
+            stage="L2",
+            scope="run-resume-1",
+            purpose="contextual_screening",
+            input_value={"opportunity_id": "opp-1"},
+            invoke=limited,
+            now=now,
+        )
+
+    assert deferred.value.next_eligible_at == "2026-12-17T12:01:00+00:00"
+    first = ledger.get("l2:opp-1:policy-1")
+    assert first is not None and first.status == "DEFERRED"
+    assert first.error_details["http_status"] == 429
+    assert first.error_details["headers"]["Retry-After"] == "60"
+
+    with pytest.raises(LLMCallDeferred):
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="l2:opp-1:policy-1",
+            stage="L2",
+            scope="run-resume-1",
+            purpose="contextual_screening",
+            input_value={"opportunity_id": "opp-1"},
+            invoke=lambda: calls.append("early") or {"outcome": "wrong"},
+            now=now + timedelta(seconds=30),
+        )
+    assert calls == ["429"]
+
+    payload = _ledger_invoke(
+        ledger,
+        None,
+        call_id="l2:opp-1:policy-1",
+        stage="L2",
+        scope="run-resume-1",
+        purpose="contextual_screening",
+        input_value={"opportunity_id": "opp-1"},
+        invoke=lambda: calls.append("attempt-2") or {"outcome": "RETAIN"},
+        now=now + timedelta(seconds=61),
+    )
+    assert payload == {"outcome": "RETAIN"}
+    attempts = ledger.attempts_for("run-resume-1", "l2:opp-1:policy-1")
+    assert [call.call_id for call in attempts] == [
+        "l2:opp-1:policy-1",
+        "l2:opp-1:policy-1:attempt:2",
+    ]
+    assert [call.idempotency_key for call in attempts] == [
+        "l2:opp-1:policy-1",
+        "l2:opp-1:policy-1:attempt:2",
+    ]
+    assert calls == ["429", "attempt-2"]
+
+    reused = _ledger_invoke(
+        ledger,
+        None,
+        call_id="l2:opp-1:policy-1",
+        stage="L2",
+        scope="run-resume-1",
+        purpose="contextual_screening",
+        input_value={"opportunity_id": "opp-1"},
+        invoke=lambda: calls.append("duplicate") or {},
+        now=now + timedelta(seconds=62),
+    )
+    assert reused == payload
+    assert calls == ["429", "attempt-2"]
 
 
 def test_postgres_ledger_uncertain_call_is_reconciled_not_retried() -> None:

@@ -41,8 +41,10 @@ try:
     from .jobquest_db import (
         DatabaseError,
         close,
+        commit,
         connect,
         load_database_settings,
+        rollback,
     )
     from .llm_adapters import (
         HermesProxyHandlerContext,
@@ -76,8 +78,10 @@ except ImportError:  # direct script execution: python scripts/jobquest_run.py
     from scripts.jobquest_db import (
         DatabaseError,
         close,
+        commit,
         connect,
         load_database_settings,
+        rollback,
     )
     from scripts.llm_adapters import (
         HermesProxyHandlerContext,
@@ -1362,6 +1366,7 @@ def _run_request_body(
     proxy_context: Any | None = None
     hermes_config: HermesProxyConfig | None = None
     pipeline_error: BaseException | None = None
+    connection_committed = False
 
     try:
         normalized = _normalize_request(request)
@@ -1384,13 +1389,16 @@ def _run_request_body(
                 gmail_dry_run=gmail_dry_run,
             )
             owns_connection = bool(active_dependencies.owns_connection)
-            active_dependencies.owns_connection = False
         else:
             active_connection = getattr(active_dependencies, "connection", None)
             owns_connection = bool(getattr(active_dependencies, "owns_connection", False))
-            active_dependencies.owns_connection = False
             if active_connection is None and connection is not None:
-                active_dependencies.connection = connection
+                active_connection = connection
+                active_dependencies = replace(
+                    active_dependencies,
+                    connection=connection,
+                    owns_connection=True,
+                )
                 owns_connection = True
 
         active_dependencies = replace(active_dependencies, gmail_dry_run=gmail_dry_run)
@@ -1540,13 +1548,14 @@ def _run_request_body(
         if history_adapter is not None:
             active_dependencies.run_history_writer = history_adapter
 
+        pipeline_dependencies = replace(active_dependencies, owns_connection=False)
         pipeline_kwargs: dict[str, Any] = {
             "run_id": normalized["run_id"],
             "raw_listings": normalized["raw_listings"],
             "candidate": normalized["candidate"],
             "preferences": normalized["preferences"],
             "manifest": normalized["manifest"],
-            "dependencies": active_dependencies,
+            "dependencies": pipeline_dependencies,
             "l2_handler": resolved_l2,
             "evaluation_handler": resolved_evaluation,
             "allow_offline_handlers": allow_offline_handlers,
@@ -1588,6 +1597,9 @@ def _run_request_body(
         }
         if normalized["request_id"]:
             output["request_id"] = normalized["request_id"]
+        if owns_connection and active_connection is not None:
+            commit(active_connection)
+            connection_committed = True
         return output, exit_code
 
     except RunnerError as exc:
@@ -1642,7 +1654,11 @@ def _run_request_body(
             except BaseException as exc:
                 raise RunnerCleanupError(original, exc, request_id) from exc
         if owns_connection and active_connection is not None:
-            close(active_connection)
+            try:
+                if not connection_committed:
+                    rollback(active_connection)
+            finally:
+                close(active_connection)
 
 
 def _read_request_text(path: str | None) -> str:
