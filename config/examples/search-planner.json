@@ -1,4 +1,5 @@
 {
+  "_comment": "Reference/schema material only. Active planner role families, terms, locations and policy are derived from config/local/preferences.yaml through scripts/planner_config_adapter.py; source capabilities/limits come from the wired adapters. Do not use this example as an active source.",
   "config": {
     "role_families": [
       {

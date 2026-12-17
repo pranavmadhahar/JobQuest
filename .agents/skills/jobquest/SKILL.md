@@ -234,7 +234,7 @@ Google Sheets remains the primary opportunity tracker. Routine job-search runs m
 
 Treat candidate information as private.
 
-Use the configured Google Drive resume as the primary career document when it has been reviewed or exported; normal JobQuest evaluation uses the structured candidate profile. Do not automatically modify the original resume.
+Use the configured Google Drive/Docs or local resume as the primary career document when it has been reviewed or exported; normal JobQuest evaluation uses the structured candidate profile as supplementary context. Do not automatically modify the original resume.
 
 Resume improvements must be presented as proposals and require explicit approval before writing changes to the original Google Doc.
 
@@ -296,7 +296,8 @@ Use these documents as the authoritative detailed procedures for their respectiv
 - `references/safety-and-approvals.md` — Privacy, permissions and approval requirements.
 - `docs/source-adapter-contracts.md` — Common source adapter interfaces, task/result contracts, capabilities, errors and execution safeguards.
 - `scripts/adaptive_search_planner.py` — Authoritative adaptive search planning implementation.
-- `config/examples/search-planner.json` — Example search-planner configuration and policy schema; use as a reference, not as a substitute for private local configuration.
+- `config/examples/search-planner.json` — Reference/schema material only, not an active source. Active role families, terms, locations and policy come from `config/local/preferences.yaml` through `scripts/planner_config_adapter.py`; source capabilities/limits come from the wired adapters.
+- `scripts/planner_config_adapter.py` — Translates local preferences into planner configuration and builds wired source capabilities/limits.
 
 When a task involves one of these areas, consult its reference document rather than relying on assumptions or duplicating procedures.
 
@@ -353,9 +354,11 @@ Follow the adaptive discovery process defined in `references/opportunity-discove
 
 Use `scripts/adaptive_search_planner.py` as the authoritative planning implementation.
 
-For initial planning, use its supported CLI interface:
+For initial planning, use its supported CLI interface with the validated active configuration path:
 
 `uv run python scripts/adaptive_search_planner.py initial --input <validated-config-path>`
+
+The validated path should be active planner configuration derived from `config/local/preferences.yaml` through `scripts/planner_config_adapter.py`; `config/examples/search-planner.json` is reference/schema material only.
 
 Do not assume unsupported CLI commands or invent planner arguments. Inspect the script's supported interface before invoking other operations.
 

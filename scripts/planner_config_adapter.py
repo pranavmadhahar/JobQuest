@@ -27,8 +27,9 @@ DEFAULT_PREFERENCES_PATH = (
 )
 
 
-# These are planner operating policies, not candidate preferences.
-# Keep them aligned with config/examples/search-planner.json.
+# These are planner operating policy defaults, not candidate preferences.
+# Keep them aligned with the reference policy schema. Sources are built
+# separately from the wired adapters, not from config/examples/search-planner.json.
 DEFAULT_DISCOVERY_POLICY = {
     "initial_coverage": {
         "search_all_enabled_role_families": True,

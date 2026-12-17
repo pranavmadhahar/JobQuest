@@ -120,7 +120,7 @@ Before beginning a discovery or evaluation workflow:
 3. Validate their structure and `schema_version`.
 4. Check that required sections are available.
 5. Interpret the configured preferences and discovery settings.
-6. Load actual resume content through `scripts.resume_access` from embedded `candidate.resume.text`, a local path (`candidate.resume.path` or `--resume-path`), or a configured Google Drive/Docs source through the existing Hermes Google Workspace interface. If access fails or is unavailable, do not substitute profile evidence: report the resume as unavailable/not reviewed and fail closed in Resume Intelligence. Normal discovery/evaluation records an explicit `UNAVAILABLE` status and never treats profile fields as resume evidence. Do not use the Gmail token for Drive.
+6. Load actual resume content through `scripts.resume_access` from embedded `candidate.resume.text`, a local source (`candidate.resume.path`, legacy `candidate.resume.file_path`, `--resume-path`, or a local `file_id` path fallback when neither path is supplied), or a configured Google Drive/Docs source through the existing Hermes Google Workspace interface. If access fails or is unavailable, do not substitute profile evidence: report the resume as unavailable/not reviewed and fail closed in Resume Intelligence. Normal discovery/evaluation records an explicit `UNAVAILABLE` status and never treats profile fields as resume evidence. Do not use the Gmail token for Drive.
 
 Do not silently substitute example configurations when local files are missing.
 
@@ -136,20 +136,37 @@ Its purpose is to supplement the resume rather than duplicate the entire documen
 
 ### 3.1 Resume reference
 
-The resume section identifies the candidate's primary career document.
+The resume section identifies the candidate's primary career document. Google Drive/Docs and local files are supported; local sources can use `path`, the legacy `file_path`, or `file_id` as a local path fallback when neither path is supplied.
 
 ```yaml
+# Google Drive/Docs example (default):
 resume:
   provider: google_drive
   file_id: ""
   format: ""
+
+# Local alternative:
+# resume:
+#   provider: local
+#   path: "resumes/candidate.txt"
+#   # Legacy compatibility: file_path is accepted, but path takes precedence
+#   # when it is non-empty. file_path is used only when path is absent/empty.
+#   # file_path: "resumes/candidate.txt"
+#   # file_id: "resumes/candidate.txt"  # local path fallback
 ```
 
 Use these fields to locate and retrieve the resume.
 
-- `provider`: Identifies where the resume is stored.
-- `file_id`: Identifies the specific document or file.
-- `format`: Identifies its file format when known.
+- `provider`: Identifies where the resume is stored. Supported values include Google Drive/Docs providers and local providers (`local`, `file`, `filesystem`, or empty).
+- `file_id`: For Google Drive/Docs, identifies the specific Drive/Docs document (required). For a local provider, it is treated as a local path only when neither `path` nor `file_path` is supplied; relative paths resolve against the JobQuest project root and absolute paths are used as-is.
+- `format`: Identifies the Drive/Docs file format when known; local format is inferred from the file extension.
+
+Local resume notes:
+
+- `path` is the primary local path. Legacy `file_path` is accepted and is used only when `path` is absent or empty. If both are set and non-empty, `path` takes precedence.
+- For a local provider, `file_id` is a path fallback when neither `path` nor `file_path` is supplied; it is not ignored in that case. For Google Drive/Docs, `file_id` is the Drive/Docs ID and `path`/`file_path` are not used.
+- Supported local formats are `.txt`, `.text`, `.md`, `.docx` and text-based `.pdf`. Scanned/image-only PDFs require OCR and fail closed.
+- Absolute paths are recommended. `path`/`file_path` resolve against the process working directory, not necessarily the project root; a relative local `file_id` resolves against the JobQuest project root. If a local `file_id` does not exist, it is not a usable fallback and the load fails closed.
 
 Retrieve the document through the shared `resume_access` capability using the configured provider and available integration. If Google Drive/Docs is configured, use the existing Hermes Google Workspace interface; local files use the shared DOCX/PDF/plain-text extractors. If access fails or is unavailable, do not fall back to the structured profile as if it were a resume: report the resume as unavailable/not reviewed, record the failure status, and fail closed in Resume Intelligence. Normal discovery/evaluation continues only with an explicit `UNAVAILABLE` context and must not present profile fields as resume evidence. Do not pretend that the resume has been reviewed.
 
@@ -329,6 +346,8 @@ The configured discovery dimensions are:
 - Open-ended career exploration.
 
 Respect each dimension's enabled settings.
+
+The active planner input is `config/local/preferences.yaml`; `scripts/planner_config_adapter.py` translates target roles, preferred locations and `configured_search.enabled` into planner role families, terms and locations, and builds wired source capabilities/limits. `config/examples/search-planner.json` is reference/schema material only and is not an active source of settings or limits.
 
 The candidate's explicitly configured target roles must not prevent JobQuest from discovering relevant adjacent roles or alternative career directions when those discovery options are enabled.
 

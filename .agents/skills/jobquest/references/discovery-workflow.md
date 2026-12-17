@@ -41,7 +41,7 @@ Execute each enabled discovery dimension independently.
 
 ### 4.1 Configured job discovery
 
-Use the adaptive search planner defined in `scripts/adaptive_search_planner.py` and the planner configuration in `config/examples/search-planner.json` as the schema reference. The active configuration must come from the candidate's local configuration; example values are not candidate preferences.
+Use the adaptive search planner defined in `scripts/adaptive_search_planner.py`. The active planner input is `config/local/preferences.yaml`; `scripts/planner_config_adapter.py` translates it into role families, search terms and locations, and builds wired source capabilities/limits from the adapters. `config/examples/search-planner.json` is reference/schema material only, not an active source. Example values are not candidate preferences.
 
 Follow `opportunity-discovery.md` for the search coverage, expansion, source selection and discovery-quality rules.
 
@@ -255,13 +255,13 @@ Do not perform reporting actions outside those authorized boundaries.
 
 This section defines how the adaptive planner, source adapters, discovery workflow and Hermes orchestration work together during a discovery session.
 
-The detailed search policy remains defined in `opportunity-discovery.md`. The planner configuration defines which adaptive behaviours are enabled. This section defines their operational execution.
+The detailed search policy remains defined in `opportunity-discovery.md`. The active planner configuration derived from preferences through `scripts/planner_config_adapter.py` defines which adaptive behaviours are enabled. This section defines their operational execution.
 
 ### 13.1 Initialise the discovery plan
 
 After session initialisation and candidate-context construction:
 
-1. Load and validate the active search-planner configuration.
+1. Load and validate the active planner configuration derived from `config/local/preferences.yaml` through `scripts/planner_config_adapter.py`; do not treat `config/examples/search-planner.json` as active source settings.
 2. Identify enabled role families and their primary and alternative search terms.
 3. Identify enabled sources and their declared capabilities and limits.
 4. Validate the discovery policy, including initial coverage, adaptive expansion, stopping conditions and resource policy.

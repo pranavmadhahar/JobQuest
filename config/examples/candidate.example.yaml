@@ -8,9 +8,36 @@ candidate:
   name: ""
 
   resume:
+    # Google Drive/Docs is the default source. file_id must be a real Drive/Docs
+    # file ID; it is not resume text.
     provider: google_drive
     file_id: ""
     format: ""  # google_doc, pdf, docx, etc.
+
+    # Local resume alternative (uncomment and update; do not leave both
+    # Google Drive and local sources active):
+    # provider: local
+    # path: "resumes/candidate.txt"
+    # Legacy compatibility key: file_path is accepted, but path takes
+    # precedence when it is non-empty. file_path is used only when path is
+    # absent or empty.
+    # file_path: "resumes/candidate.txt"
+    # file_id: "resumes/candidate.txt"  # local path fallback
+    #
+    # Local provider precedence:
+    #   1. path when it is non-empty
+    #   2. file_path (legacy) when path is absent or empty
+    #   3. file_id when neither path is supplied; for a local provider,
+    #      file_id is treated as a local path, not a Drive/Docs ID
+    #
+    # Supported local formats: .txt, .text, .md, .docx and text-based .pdf.
+    # Scanned/image-only PDFs require OCR and fail closed.
+    # path/file_path are resolved relative to the process working directory,
+    # not necessarily the project root. Absolute paths are recommended.
+    # A relative local file_id is resolved against the JobQuest project root;
+    # an absolute file_id path is used as-is. If the file_id does not exist,
+    # it is not a usable fallback and the load fails closed. For Google
+    # Drive/Docs, file_id is the Drive/Docs ID and path/file_path are not used.
 
   background:
     education:
