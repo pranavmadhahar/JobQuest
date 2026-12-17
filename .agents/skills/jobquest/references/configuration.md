@@ -85,10 +85,9 @@ handlers:
   evaluation: hermes_proxy
 ```
 
-The direct `"nous"` handler spec is removed. A mixed built-in/module handler
-selection is rejected. Explicit `module:attribute` handlers remain available
-for callers that supply their own approved completion source; the runner does
-not add a provider abstraction or model selector.
+The direct `"nous"` handler spec is removed. A mixed built-in/module handler selection is rejected. Explicit `module:attribute` handlers remain available for callers that supply their own approved completion source; the runner does not add a provider abstraction or model selector.
+
+This proxy is the interim bridge. JobQuest is a separate process, and host-owned `ctx.llm` has no documented external-process invocation path, so JobQuest cannot call it directly without a Hermes plugin/tool. A native plugin/tool broker using `ctx.llm` is design-only (see `docs/jobquest-v1-implementation-plan.md` §1.4a); it is not implemented. Keep the proxy until the broker and fallback are verified, and do not change model/provider/fallback settings.
 
 The client sends `temperature: 0`, an optional `max_tokens`, and no
 authorization header. It maps HTTP 4xx/known rejections to provider errors and
@@ -110,6 +109,16 @@ It starts and stops the managed proxy, prints the model/content/usage/cost of
 one request, runs the real L2/final evaluation handlers against a minimal
 fixture, and exits nonzero on any failure. It does not run the full production
 pipeline.
+
+## 1c. PostgreSQL 0004, recovery states and run lock
+
+Operational persistence uses PostgreSQL migrations `0001`–`0004` (`schema_version: "0004"`). Migration `0004` preserves provider attempts and confirmed rate-limit deferrals on `llm_calls` with `provider`, `logical_call_id`, `attempt`, `error_details`, `retry_after_seconds`, and `next_eligible_at`, and enforces a unique `(scope, logical_call_id, attempt)`.
+
+- A 429 with a declared reset is recorded as `DEFERRED`; the run returns `Partial` and does not retry early or sleep through the reset. Re-running the same run ID after eligibility records a new attempt and resumes, reusing successful snapshots/checkpoints. Logical call IDs stay stable; attempt 1 may be the logical ID when new, and later attempts are run-scoped so runs cannot collide.
+- Invalid structured L2 output gets one focused correction. The original attempt is `INVALID_OUTPUT`; a successful correction is `SUCCEEDED`. Transport failures, timeouts and 429s are never corrected. Without a correction the opportunity is `Not Evaluated`/`Partial`.
+- `run_request` acquires a PostgreSQL session advisory lock when it owns the connection and uses `PostgresOpportunityRepository`. A contended run exits `5` with `another run is active for run_id ...` and does not invoke the pipeline. The lock is released in `finally`; caller-provided connections and offline paths skip it. Migration processes do not take the lock.
+
+Full offline suite: `856 passed, 6 skipped`. Disposable PostgreSQL integration: `6 passed` with `0004` applied. No operational run, live model call, production migration, Sheets write or Gmail send was performed. Production `jobquest` remains at its separately approved version unless `0004` is migrated under separate authorization.
 
 ## 2. Configuration loading
 

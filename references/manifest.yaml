@@ -55,7 +55,7 @@ references:
   mandatory: true
 - id: configuration
   path: .agents/skills/jobquest/references/configuration.md
-  hash: de72ca22e72403fc6bf28a47752359a0330759d17e192d099a43096c48fd6296
+  hash: f4f6733bf713676d7437db30bdacfb112a748bdecaa31013d8d33b036396120a
   stages:
   - l1
   - l2

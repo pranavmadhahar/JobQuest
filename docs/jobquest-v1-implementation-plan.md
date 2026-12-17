@@ -75,6 +75,17 @@ The existing provider adapters and adaptive planner remain the discovery boundar
 
 Python writes database rows and Sheets rows, orchestrates stages, builds the reference pack, and validates/persists L2/evaluation. Hermes supplies contextual reasoning through the configured proxy/invocation interface and, for discovery, the plugin tools. The Hermes plugin exposes discovery/CLI operations only; it does not expose a full pipeline tool. The pipeline controller owns run state and external-operation intents. Hermes must not directly modify the database or Sheets, and must not bypass validation, recovery, or authorization gates. A Hermes tool or CLI operation may invoke the Python pipeline; the preferred implementation is deterministic CLI/tool calls with structured JSON results, not free-form writes.
 
+### 1.4a Native `ctx.llm` broker design (proposed, not implemented)
+
+The interim built-in proxy remains in place. A replacement would be a native Hermes plugin (not a portable package) that registers a `jobquest_run` tool and one or two auxiliary tasks, then uses host-owned `ctx.llm` for model calls. Design:
+
+1. `register(ctx)` calls `ctx.register_auxiliary_task("jobquest_l2", ...)` and `ctx.register_auxiliary_task("jobquest_evaluation", ...)`; it registers a `jobquest_run` tool with a strict JSON schema for run ID, raw listings, candidate/preferences/manifest, evidence, and reporting options.
+2. The tool handler validates the request, constructs JobQuest `PipelineDependencies` with L2/evaluation handlers that call `ctx.llm.complete_structured(..., task="jobquest_l2"/"jobquest_evaluation")`, then calls the same `run_pipeline`/runner entry point used by `scripts/jobquest_run.py`, including its advisory lock, commit/rollback and checkpoint semantics. The plugin must not duplicate provider selection, retries, fallback, prompts, validation or persistence.
+3. The plugin returns `PipelineResult.to_dict()` (or a structured error envelope) and does not expose free-form database/Sheets writes. JobQuest retains authorization, validation, ledger/checkpoint and external-operation gates.
+4. The plugin uses its own auxiliary tasks, so the operator can pin models in `auxiliary.jobquest_l2`/`auxiliary.jobquest_evaluation` without granting provider/model overrides. If it inherits a built-in slot or needs a non-default provider/model, the operator grants `plugins.entries.jobquest.llm.allow_task_override` and/or `allow_provider_override`/`allow_model_override` (with optional allowlists); the plugin must not request those overrides itself.
+5. Installation/trust: author/test in an isolated `HERMES_HOME` with a fake `ctx.llm`; run `hermes plugins validate`/`doctor`; install with `hermes plugins install <path-or-owner/repo> --no-enable`; review `hermes plugins show` and `hermes plugins capabilities`; enable with `hermes plugins enable jobquest` and grant only declared capabilities. Do not use `--allow-tool-override` because the design registers a new tool, not an override. After enable, reload/restart plugins and run a dry run; a real model call requires separate live authorization. Hermes plugins are full-trust Python (host or host-isolated); capability consent is not a sandbox, so the plugin must preserve JobQuest's gates and must not bypass the run lock/commit path.
+6. The proxy must remain until the broker and fallback are verified. No model, provider, fallback or proxy setting is changed by this design.
+
 ### 1.5 Key architectural invariants
 
 - PostgreSQL is authoritative; Sheets is a projection. A successful Sheets write does not make a run Completed.
@@ -92,7 +103,7 @@ Python writes database rows and Sheets rows, orchestrates stages, builds the ref
 
 ### 2.1 PostgreSQL as the system of record
 
-The design uses PostgreSQL 17.12, detected and accepting connections in the environment. At authoring time no role or database was created; later, a dedicated jobquest role/database were provisioned and migrations 0001–0003 were applied and schema-verified on 2026-12-14, while live repository/ledger/pipeline runtime remains unverified. For implementation, use an isolated local database/role created only under separate authorization. Do not use SQLite for production or end-to-end pipeline testing; JSON is the explicit offline mode, while SQLite is limited to isolated pure-function unit tests and must not substitute for PostgreSQL-specific constraints, partial indexes, JSONB behavior, or integration tests.
+The design uses PostgreSQL 17.12, detected and accepting connections in the environment. At authoring time no role or database was created; later, a dedicated jobquest role/database were provisioned and migrations 0001–0003 were applied and schema-verified on 2026-12-14, while live repository/ledger/pipeline runtime remains unverified. Migration 0004 was applied and schema-verified only on a disposable integration database on 2026-12-17; production `jobquest` remains at its separately approved version unless 0004 is migrated under separate authorization. For implementation, use an isolated local database/role created only under separate authorization. Do not use SQLite for production or end-to-end pipeline testing; JSON is the explicit offline mode, while SQLite is limited to isolated pure-function unit tests and must not substitute for PostgreSQL-specific constraints, partial indexes, JSONB behavior, or integration tests.
 
 Connection and transaction rules:
 
@@ -798,7 +809,7 @@ Credentials/API keys must come from environment/secret manager or ignored local 
 
 ### 11.1 LLM and external-operation states
 
-Persist intent before invocation and response immediately after receipt. Minimal LLM call states: `INTENT_PERSISTED`, `IN_FLIGHT`, `SUCCEEDED`, `FAILED_KNOWN`, `INTERRUPTED/UNCERTAIN`, `INVALID_OUTPUT`, `REJECTED`, `CACHED_REUSED`. Unknown cost is NULL/`cost_known=false`, never zero. Reconcile uncertain calls where the provider supports request lookup/idempotency; otherwise do not blind-retry — require reconciliation or explicit approval, and record uncertainty/cost risk. Invalid output: one focused correction attempt, then mark Not Evaluated/Partial and require review. Do not promise exactly-once unless the provider guarantees it.
+Persist intent before invocation and response immediately after receipt. Minimal LLM call states: `INTENT_PERSISTED`, `IN_FLIGHT`, `SUCCEEDED`, `FAILED_KNOWN`, `DEFERRED`, `INTERRUPTED/UNCERTAIN`, `INVALID_OUTPUT`, `REJECTED`, `CACHED_REUSED`. `DEFERRED` is a confirmed provider reset (for example HTTP 429 with a declared `Retry-After`/reset), not a terminal failure; the run returns `Partial` and resumes with a new attempt after eligibility. Unknown cost is NULL/`cost_known=false`, never zero. Reconcile uncertain calls where the provider supports request lookup/idempotency; otherwise do not blind-retry — require reconciliation or explicit approval, and record uncertainty/cost risk. Invalid output: one focused correction attempt, then mark the original `INVALID_OUTPUT` and the successful correction `SUCCEEDED`; transport failures and rate limits are never corrected. Attempt IDs are stable logical IDs for a new attempt 1 and run-scoped for later attempts, with a unique `(scope, logical_call_id, attempt)` key. Do not promise exactly-once unless the provider guarantees it.
 
 External Sheets/Gmail: persist intent before the API call and response after. Sheets upserts are naturally idempotent by job ID/URL; Run History needs a run-ID guard; Gmail send needs dedupe/read-back and explicit retry/approval. On uncertainty, reconcile via read-back/list where supported; otherwise mark `UNCERTAIN` and require manual/reconciliation approval. Do not report success on uncertainty.
 
@@ -848,6 +859,17 @@ A valid `Defer` with evidence/reason/confidence is completed screening and does 
 
 The mandatory checklist reads actual PostgreSQL and post-write Sheets. It validates coverage/reconciliation, one-current-decision rules, L1/L2/final consistency, Retain final-evaluation completeness, taxonomy/prohibited reasons/exclusion evidence, attribution, URL statuses, columns 23–24 counts vs PostgreSQL, base columns 10–14 preservation/blank rules, user-managed fields, URL discrepancies, ambiguous matches, schema/base compatibility, separate Sheets/Gmail validation, and reference/LLM/cost status. A mandatory failure blocks Completed/submission and is recorded. No blind external retry. Sync success is not workflow completion.
 
+### 11.6 Current closure (2026-12-17)
+
+Implementation and verification for the deferred/invalid/lock work landed in commits `79ddeb3` (pipeline attempt scoping and invalid-output transitions) and `df83453` (PostgreSQL integration tests), after `0448526` (deferred Partial recovery) and `a16134e` (advisory run lock).
+
+- Migration `0004_llm_call_attempts_and_deferred.sql` adds the attempt ledger columns, deferred eligibility, `INVALID_OUTPUT` status, and unique `(scope, logical_call_id, attempt)`. It was applied and schema-verified on a disposable PostgreSQL 17 database; production `jobquest` remains at its separately approved version unless `0004` is migrated under separate authorization.
+- Deferred 429 recovery: first run returns `Partial` with one `DEFERRED` attempt; after `next_eligible_at` passes, the same run ID resumes with a new attempt and completes. Cross-run attempt IDs are scoped; a same-run retry uses the stable logical ID for attempt 1 and a run-scoped ID for later attempts.
+- Invalid-output recovery: the original attempt is `INVALID_OUTPUT`, the focused correction is `SUCCEEDED`, and the run completes. Transport/provider errors remain `FAILED_KNOWN` with no retry; 429s defer rather than correct.
+- Advisory locking: `run_request` takes a session advisory lock when it owns the PostgreSQL connection and uses `PostgresOpportunityRepository`; contention exits `5` without invoking the pipeline; `finally` releases it. Caller-provided connections and offline paths skip it; migration processes never take it.
+- Verification: full offline suite `856 passed, 6 skipped`; disposable PostgreSQL integration `6 passed` with `0004` applied (schema, durable commit/reopen, deferred resume, lock contention, invalid-output correction, provider-error no-retry). No live model call, operational run, production migration, Sheets write or Gmail send was performed.
+- Remaining limitations: mid-call process-kill recovery is not crash-injected; live uncertain reconciliation and production `0004` migration are not verified; the Hermes proxy is interim and a native `ctx.llm` broker is design-only (§1.4a).
+
 ---
 
 ## 12. Implementation phases, dependencies, deliverables, and acceptance criteria
@@ -870,7 +892,7 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 
 ### 12.2 Target components and files
 
-**Status/crosswalk:** This is a pre-implementation target list; many components/modules are now implemented and offline-tested. Actual current modules include `scripts/jobquest_db.py`, `scripts/postgres_ledger.py`, `scripts/reference_pack.py`, `scripts/llm_hermes.py`, `scripts/llm_adapters.py`, `scripts/research_verification_adapters.py`, `scripts/jobquest_run.py`, and `scripts/run_checkpoint.py`; migrations are `migrations/0001_init.sql`, `0002_linked_opportunity_fk.sql`, and `0003_screening_superseded_by_nullable.sql`; the manifest is `references/manifest.yaml`. Use the implementation status for actual paths/test names; the “or” alternatives are design preferences, not both required.
+**Status/crosswalk:** This is a pre-implementation target list; many components/modules are now implemented and offline-tested. Actual current modules include `scripts/jobquest_db.py`, `scripts/postgres_ledger.py`, `scripts/reference_pack.py`, `scripts/llm_hermes.py`, `scripts/llm_adapters.py`, `scripts/research_verification_adapters.py`, `scripts/jobquest_run.py`, and `scripts/run_checkpoint.py`; migrations are `migrations/0001_init.sql`, `0002_linked_opportunity_fk.sql`, `0003_screening_superseded_by_nullable.sql`, and `0004_llm_call_attempts_and_deferred.sql`; the manifest is `references/manifest.yaml`. Use the implementation status for actual paths/test names; the “or” alternatives are design preferences, not both required.
 
 **New components**
 

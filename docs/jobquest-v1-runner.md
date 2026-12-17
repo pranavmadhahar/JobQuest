@@ -319,6 +319,17 @@ the other.
 
 The handlers build the existing prompts, call the minimal proxy client, validate structured output, and record cost/usage in the ledger. The direct `"nous"` handler spec is removed. This adapter is offline-tested with injected transports and a fake occupied-port/process check; a real Hermes-authenticated model invocation is verified outside pytest because the Hermes CLI refuses to touch the real auth store under pytest. The complete real-model L2/evaluation pipeline has not been run.
 
+## Recovery, ledger states and run locking
+
+Operational persistence uses PostgreSQL migrations `0001`–`0004`; `0004` adds the per-attempt ledger columns and a unique `(scope, logical_call_id, attempt)` key. The disposable PostgreSQL integration database in this repository has `0001`–`0004` applied and schema-verified; the operational database remains at whatever version was separately approved and migrated.
+
+- A provider 429 with a declared `Retry-After`/reset is persisted as a `DEFERRED` attempt, and the run returns `Partial`. The runner does not retry early, sleep through the reset, or treat the deferral as a terminal failure. Re-running the same run ID after eligibility records a new attempt and resumes; successful snapshots and completed checkpoints are reused. Logical call IDs stay stable; attempt 1 may use the logical ID when new, while later attempts include the run ID so a resumed run cannot collide with another run's attempt.
+- Invalid structured L2 output gets one focused correction. The original attempt becomes `INVALID_OUTPUT`; a successful correction is `SUCCEEDED`. Transport failures, timeouts and 429s are not corrected. Without a correction the opportunity is `Not Evaluated`/`Partial`; the ledger preserves the error provenance and attempt history.
+- `run_request` acquires a PostgreSQL session advisory lock when it owns the connection and its opportunity repository is `PostgresOpportunityRepository`. If another session holds the same run ID, the runner returns exit code `5` with `another run is active for run_id ...` and does not invoke the pipeline. The lock is released in `finally`; caller-provided connections and offline paths skip it. Migration processes do not take the lock.
+- The full offline suite passed `856 passed, 6 skipped`; the disposable PostgreSQL integration suite passed `6 passed` with `0004` applied. These are hermetic/disposable-database results, not a live operational run.
+
+The built-in Hermes proxy remains the interim bridge. JobQuest is a separate process and has no documented external invocation path for the host-owned `ctx.llm` facade; a Hermes plugin/tool broker using `ctx.llm` is the proposed replacement and is not implemented. Do not remove the proxy until the broker and fallback are verified.
+
 ## Lifecycle and cleanup
 
 The managed proxy is owned by `run_request`: it starts only for a request that
@@ -468,7 +479,7 @@ blocking, optional omission/recovery, and runner adapter spec resolution.
 
 ## Limitations
 
-- The runner is offline-tested; the dedicated `jobquest` database/role are provisioned and TCP connectivity is verified, but no live JobQuest run via this runner, repository/ledger write, or live Sheets/Gmail call has been executed. PostgreSQL migrations `0001`–`0003` were applied and schema-verified separately; live pipeline/repository/ledger runtime remains unverified. Historical base-schema Sheets execution is documented separately; it did not use this runner. Research/verification adapters are offline-tested with injected sources; the runner does not perform live fetches by itself. A real Hermes-authenticated proxy invocation with `upstage/solar-mini-4-5:free`,
+- The runner is offline-tested; the dedicated `jobquest` database/role are provisioned and TCP connectivity is verified, but no live JobQuest run via this runner, repository/ledger write, or live Sheets/Gmail call has been executed. PostgreSQL migrations `0001`–`0004` were applied and schema-verified on a disposable integration database; the operational database remains at its separately approved version. Live pipeline/repository/ledger runtime remains unverified. Historical base-schema Sheets execution is documented separately; it did not use this runner. Research/verification adapters are offline-tested with injected sources; the runner does not perform live fetches by itself. A real Hermes-authenticated proxy invocation with `upstage/solar-mini-4-5:free`,
 a real L2/evaluation handler check, and a runner proxy-lifecycle check were
 verified outside pytest, but the complete real-model pipeline was not run.
 - The handler safeguards described above are implemented and offline-tested:
@@ -484,6 +495,6 @@ verified outside pytest, but the complete real-model pipeline was not run.
   Explicit `module:attribute` handlers remain available for a caller-supplied
   approved completion source, but no alternative provider is bundled.
 - The Sheets adapter is wired to the existing base 22/20 and v2 32/24 functions and is offline-tested with the actual `_SheetsTrackerWriter`/`_SheetsRunHistoryWriter` adapters, including base/v2 row widths, protected fields, duplicate handling, header mismatch, and failure handling; it has not been exercised against a live workbook in this offline pass.
-- Database/role provisioning and TCP connectivity are complete; migrations `0001`–`0003` have been applied and schema-verified, with no synthetic data. Migration execution, schema validity, constraints, and application connectivity are therefore complete for the applied schema; live PostgreSQL pipeline/repository/ledger runtime remains an operational prerequisite.
+- Database/role provisioning and TCP connectivity are complete; migrations `0001`–`0004` have been applied and schema-verified on a disposable integration database, with no synthetic data. The operational database remains at its separately approved version. Migration execution, schema validity, constraints, and application connectivity are therefore complete for the applied disposable schema; live PostgreSQL pipeline/repository/ledger runtime remains an operational prerequisite.
 - Gmail Approval 5 restrictions remain in `scripts/gmail.py`; the runner only
   enables the existing policy when explicitly authorized.
