@@ -20,6 +20,7 @@ JobQuest is designed to work within the Hermes Agent environment. If Hermes is a
    ```bash
    git clone https://github.com/pranavmadhahar/JobQuest.git
    cd JobQuest
+   ```
 
 3. Start Hermes from the JobQuest project directory:
 
