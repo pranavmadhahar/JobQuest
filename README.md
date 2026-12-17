@@ -1,18 +1,21 @@
 # JobQuest
 
-**AI-powered Personal Job Search and Career Intelligence**
+**AI-powered Personalized Job Search and Career Intelligence**
 
-JobQuest is an on-demand, AI-assisted career intelligence system designed to help an individual candidate discover relevant opportunities, assess role suitability, research employers and make better-informed career decisions.
+JobQuest is an on-demand, AI-assisted personal job-search and career intelligence assistant designed to adapt to an individual candidate's experience, career goals, requirements and preferences. It goes beyond conventional job search by combining personalized opportunity discovery, contextual experience assessment and employer intelligence to help candidates identify relevant opportunities and make better-informed career decisions.
 
-It brings job discovery, contextual candidate assessment and employer intelligence into one controlled workflow, using the AI runtime and agent capabilities provided by **Hermes**.
+Its configurable approach allows candidates to tailor how opportunities are discovered, evaluated and presented according to their particular needs. Rather than relying on generic keyword matching or predefined criteria, JobQuest uses contextual assessment to consider the candidate's background alongside the actual expectations and requirements of each role.
 
-JobQuest is designed for one candidate per installation. It is an advisory tool: the candidate remains in control of decisions and external actions.
+JobQuest brings these capabilities together in a controlled workflow, leveraging the AI runtime, model selection and agent orchestration provided by **Hermes**.
+
+Designed for one candidate per installation, JobQuest is an advisory assistant that keeps the candidate in control of career decisions, configuration and external actions.
 
 ## Contents
 
 - [What JobQuest Does](#what-jobquest-does)
 - [Architecture](#architecture)
 - [Technology](#technology)
+- [API Integrations and Extensibility](#api-integrations-and-extensibility)
 - [AI-Assisted Development and Collaborative Engineering Methodology](#ai-assisted-development-and-collaborative-engineering-methodology)
 - [Hermes operation](#hermes-operation)
 - [Installation and Configuration](#installation-and-configuration)
@@ -26,14 +29,14 @@ JobQuest is designed for one candidate per installation. It is an advisory tool:
 
 ## What JobQuest Does
 
-- **Intelligent Job Discovery** — searches configured job sources using candidate context and career preferences.
-- **Contextual Fit Assessment** — evaluates experience, responsibilities, qualifications, transferable capabilities and evidence of flexibility against actual role expectations.
-- **Employer Intelligence** — gathers relevant, evidence-based information about prospective employers and their roles.
-- **Career Decision Support** — connects findings to the candidate's next focus and keeps consequential decisions with the candidate.
-- **Reporting and Tracking** — organizes findings and opportunity information through Google Sheets.
+- **Personalized Job Discovery** — searches configured job sources using the candidate's experience, career goals, requirements and preferences to identify relevant opportunities.
+- **Contextual Fit Assessment** — evaluates experience, responsibilities, qualifications, transferable capabilities and evidence of flexibility against the actual expectations of each role.
+- **Employer Intelligence** — gathers relevant, evidence-based information about prospective employers, their work environments and role expectations.
+- **Career Decision Support** — connects job assessments and employer research with the candidate's career priorities, helping identify opportunities, potential concerns and areas for further development.
+- **Consolidated Reporting and Tracking** — generates structured, comprehensive reports that bring together discovered opportunities, contextual fit assessments, employer intelligence, candidate-relevant insights and follow-up information in one place, with Google Sheets serving as the central tracking and reporting interface.
 - **On-demand Gmail Reporting** — supports explicitly requested email delivery, subject to configuration and authorization.
 
-***Note*** - *JobQuest does not submit applications, contact recruiters or employers, make hiring decisions, or autonomously modify a candidate's resume or profile.*
+*JobQuest does not submit applications, contact recruiters or employers, make hiring decisions, or autonomously modify a candidate's resume or profile. The candidate retains control over career decisions and external actions.*
 
 ### Resume Intelligence
 
@@ -133,6 +136,37 @@ For operational L2 and final evaluation, the runner can use the built-in `hermes
 Use `JOBQUEST_HERMES_PROXY_URL` to override the base URL only when it points at a local loopback proxy. The runner refuses to bind an occupied port, never adopts an unmanaged proxy, and reports failure if cleanup leaves the port bound. Explicit module/attribute handlers remain available for a caller-supplied implementation; a mixed built-in/module selection is rejected.
 
 A real Hermes-authenticated invocation was verified outside pytest in a prior verification; the complete real-model L2/evaluation pipeline was not run. See `docs/jobquest-v1-runner.md` and the implementation status for the current verification boundary.
+
+## API Integrations and Extensibility
+
+JobQuest integrates multiple job sources through a modular adapter architecture.
+
+### Current Integrations
+
+| Provider | Integration | Execution |
+|---|---|---|
+| Jooble | Direct REST API | Synchronous |
+| Adzuna | Direct REST API | Synchronous |
+| Naukri | Apify Actor | Asynchronous |
+| Indeed | Apify Actor | Asynchronous |
+
+REST adapters manage provider-specific pagination. Apify adapters separate Actor execution from result collection.
+
+### Rate Limits and Execution Safeguards
+
+JobQuest applies provider-specific limits and local safeguards rather than assuming unlimited API access.
+
+- **Indeed:** Maximum 10 queries per task, one location, and up to 50 results per search term.
+- **Naukri:** `maxPages` defaults to 5 and is capped at 50.
+- **Apify:** Both Actor integrations use Apify Proxy. JobQuest also enforces a local limit of one Actor run per day; this is not an Apify account quota or free-tier guarantee.
+
+Provider limits, JobQuest configuration limits, and local safeguards are distinct. Retry, backoff, and failure handling depend on the individual integration; Apify execution and collection are separate operations, not an automatic polling-and-retry workflow.
+
+### Extending Integrations
+
+New job sources can be added through the existing adapter contract. An integration should expose its capabilities, validate tasks, handle provider-specific authentication and execution, normalize results, and include tests for successful responses, limits, and failures.
+
+See [`docs/source-adapter-contracts.md`](docs/source-adapter-contracts.md) for the implementation contract and adapter requirements.
 
 ## AI-Assisted Development and Collaborative Engineering Methodology
 
