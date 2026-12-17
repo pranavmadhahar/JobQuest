@@ -63,10 +63,10 @@ class FakeCursor:
                     row["linked_opportunity_id"] = None
                     self.rowcount = 1
             else:
+                # A raw-listing upsert UPDATE preserves identity linkage; the
+                # fake must not reset columns that the real SQL leaves alone.
                 row = self.connection.raw_by_id.get(params[-1])
                 if row:
-                    row["identity_status"] = "unidentified"
-                    row["linked_opportunity_id"] = None
                     self.rowcount = 1
         elif stripped.startswith(
             "SELECT raw_listing_id, ingest_key, source_id, source_posting_id,"

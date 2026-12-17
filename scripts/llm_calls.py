@@ -96,6 +96,7 @@ class LLMCallDeferred(RuntimeError):
         attempt: int,
         error_details: Mapping[str, Any] | None = None,
         retry_exhausted: bool = False,
+        attempt_call_id: str = "",
     ) -> None:
         self.logical_call_id = logical_call_id
         self.next_eligible_at = next_eligible_at
@@ -103,6 +104,7 @@ class LLMCallDeferred(RuntimeError):
         self.attempt = attempt
         self.error_details = dict(error_details or {})
         self.retry_exhausted = bool(retry_exhausted)
+        self.attempt_call_id = attempt_call_id
         super().__init__(message)
 
 

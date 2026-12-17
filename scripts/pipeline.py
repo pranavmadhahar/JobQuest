@@ -52,6 +52,7 @@ from .llm_calls import (
     LLMCallRateLimited,
     LLMCallUncertain,
     UNCERTAIN_STATUSES,
+    utc_now,
 )
 from .llm_retry import retry_delay_seconds
 from .normalization import normalize_raw_listing
@@ -311,6 +312,34 @@ def _stable_hash(value: Any) -> str:
     ).hexdigest()
 
 
+def _resolve_attempt_call_id(
+    ledger: Any,
+    logical_call_id: str,
+    scope: str,
+    attempt: int,
+) -> str:
+    """Return a ledger-unique attempt ID for a logical call.
+
+    The ledger key is the attempt call ID. A new run that repeats a logical
+    call must not silently collide with the previous run's attempt; the logical
+    ID stays stable for reuse, while the persisted attempt ID is scoped when
+    the same logical ID already exists in another run.
+    """
+
+    if attempt != 1:
+        return f"{logical_call_id}:attempt:{attempt}"
+    if ledger is None or not hasattr(ledger, "get"):
+        return logical_call_id
+    existing = ledger.get(logical_call_id)
+    if existing is None:
+        return logical_call_id
+    if getattr(existing, "scope", None) == scope:
+        return logical_call_id
+    if getattr(existing, "logical_call_id", None) == logical_call_id:
+        return f"{logical_call_id}:run:{scope}"
+    return logical_call_id
+
+
 def _ledger_invoke(
     ledger: LLMCallLedger | None,
     budget: Any | None,
@@ -364,6 +393,9 @@ def _ledger_invoke(
     attempt_number = 1
     if latest is not None:
         if latest.status == "DEFERRED":
+            attempt_call_id = _resolve_attempt_call_id(
+                ledger, call_id, scope, latest.attempt
+            )
             due_text = latest.next_eligible_at
             total_wait = sum(
                 float(item.retry_after_seconds or 0.0)
@@ -379,6 +411,7 @@ def _ledger_invoke(
                     attempt=latest.attempt,
                     error_details=latest.error_details,
                     retry_exhausted=True,
+                    attempt_call_id=attempt_call_id,
                 )
             try:
                 due = datetime.fromisoformat(due_text.replace("Z", "+00:00"))
@@ -393,6 +426,7 @@ def _ledger_invoke(
                     attempt=latest.attempt,
                     error_details=latest.error_details,
                     retry_exhausted=True,
+                    attempt_call_id=attempt_call_id,
                 )
             if latest.error_details.get("retry_exhausted") or latest.attempt >= MAX_LLM_ATTEMPTS_PER_TASK:
                 raise LLMCallDeferred(
@@ -403,6 +437,7 @@ def _ledger_invoke(
                     attempt=latest.attempt,
                     error_details=latest.error_details,
                     retry_exhausted=True,
+                    attempt_call_id=attempt_call_id,
                 )
             if current < due.astimezone(timezone.utc):
                 raise LLMCallDeferred(
@@ -412,6 +447,7 @@ def _ledger_invoke(
                     retry_after_seconds=float(latest.retry_after_seconds or 0.0),
                     attempt=latest.attempt,
                     error_details=latest.error_details,
+                    attempt_call_id=attempt_call_id,
                 )
             attempt_number = latest.attempt + 1
         elif latest.status == "FAILED_KNOWN":
@@ -424,8 +460,8 @@ def _ledger_invoke(
                 f"LLM call {call_id} cannot resume from status {latest.status}"
             )
 
-    attempt_call_id = (
-        call_id if attempt_number == 1 else f"{call_id}:attempt:{attempt_number}"
+    attempt_call_id = _resolve_attempt_call_id(
+        ledger, call_id, scope, attempt_number
     )
     active_connection = connection
     if active_connection is None and ledger is not None:
@@ -508,6 +544,7 @@ def _ledger_invoke(
             attempt=attempt_number,
             error_details=details,
             retry_exhausted=exhausted,
+            attempt_call_id=attempt_call_id,
         ) from exc
     except LLMCallUncertain as exc:
         if ledger is not None:
@@ -876,6 +913,117 @@ def _validate_operational_dependencies(dependencies: PipelineDependencies) -> No
         )
 
 
+def _deferred_entry(exc: LLMCallDeferred) -> dict[str, Any]:
+    call_id = (
+        exc.attempt_call_id
+        or (
+            exc.logical_call_id
+            if exc.attempt == 1
+            else f"{exc.logical_call_id}:attempt:{exc.attempt}"
+        )
+    )
+    opportunity_id = None
+    stage = None
+    parts = exc.logical_call_id.split(":")
+    if parts and parts[0] == "l2" and len(parts) >= 3:
+        opportunity_id = parts[1]
+        stage = "L2"
+    elif parts and parts[0] == "eval" and len(parts) >= 4:
+        opportunity_id = parts[2]
+        stage = f"eval:{parts[1]}"
+    return {
+        "logical_call_id": exc.logical_call_id,
+        "call_id": call_id,
+        "opportunity_id": opportunity_id,
+        "stage": stage,
+        "attempt": exc.attempt,
+        "next_eligible_at": exc.next_eligible_at,
+        "retry_after_seconds": exc.retry_after_seconds,
+        "retry_exhausted": exc.retry_exhausted,
+        "error_details": dict(exc.error_details),
+        "error_message": str(exc),
+        "recorded_at": utc_now(),
+    }
+
+
+def _deferred_partial_result(
+    dependencies: PipelineDependencies,
+    run_id: str,
+    exc: LLMCallDeferred,
+    *,
+    candidate_id: str,
+    policy_id: str,
+) -> PipelineResult:
+    """Build and persist a Partial result carrying deferred ledger work."""
+
+    repository = getattr(dependencies, "run_checkpoint_repository", None)
+    checkpoint = (
+        repository.get(run_id)
+        if repository is not None and hasattr(repository, "get")
+        else None
+    )
+    checkpoint = dict(checkpoint or {})
+    coverage = dict(checkpoint.get("coverage") or {})
+    deferred = list(coverage.get("deferred_llm_calls") or [])
+    entry = _deferred_entry(exc)
+    if not any(
+        str(item.get("logical_call_id")) == entry["logical_call_id"]
+        and int(item.get("attempt", 0)) == entry["attempt"]
+        for item in deferred
+    ):
+        deferred.append(entry)
+    coverage["deferred_llm_calls"] = deferred
+
+    existing = checkpoint.get("result")
+    if isinstance(existing, Mapping) and existing.get("status"):
+        result = PipelineResult.from_dict(dict(existing))
+    else:
+        result = PipelineResult(
+            run_id=run_id,
+            status="Partial",
+            stages=dict(checkpoint.get("stages") or {}),
+            coverage=coverage,
+            screening_counts=dict(checkpoint.get("screening_counts") or {}),
+            recommendation_counts=dict(checkpoint.get("recommendation_counts") or {}),
+            counts=dict(checkpoint.get("counts") or {}),
+            evaluations=[dict(item) for item in checkpoint.get("evaluations") or []],
+            decisions=[dict(item) for item in checkpoint.get("decisions") or []],
+            ranking=[],
+            tracker_rows=[list(item) for item in checkpoint.get("tracker_rows") or []],
+            run_row=list(checkpoint.get("run_row") or []),
+            checklist=[dict(item) for item in checkpoint.get("checklist") or []],
+            checklist_failures=list(checkpoint.get("checklist_failures") or []),
+            gmail_status=str(checkpoint.get("gmail_status") or "Disabled"),
+            errors=[f"LLM call deferred until {entry['next_eligible_at']}"],
+            generated_at=utc_now(),
+        )
+
+    result.status = "Partial"
+    result.coverage["deferred_llm_calls"] = deferred
+    message = f"LLM call deferred until {entry['next_eligible_at']}"
+    if message not in result.errors:
+        result.errors.append(message)
+    result.generated_at = utc_now()
+
+    payload = dict(checkpoint)
+    payload["status"] = "Partial"
+    payload["result"] = result.to_dict()
+    payload["coverage"] = coverage
+    for key in ("evaluations", "decisions", "tracker_rows", "opportunity_states"):
+        if key not in payload:
+            value = getattr(result, key, None)
+            if value is not None:
+                payload[key] = value
+    if repository is not None and hasattr(repository, "put"):
+        repository.put(
+            run_id,
+            payload,
+            candidate_id=candidate_id,
+            policy_id=policy_id,
+        )
+    return result
+
+
 def run_pipeline(
     *,
     run_id: str,
@@ -902,20 +1050,32 @@ def run_pipeline(
     _validate_operational_dependencies(active)
     owns_connection = bool(getattr(active, "owns_connection", False))
     try:
-        result = _run_pipeline_impl(
-            run_id=run_id,
-            raw_listings=raw_listings,
-            candidate=candidate,
-            preferences=preferences,
-            manifest=manifest,
-            l1_rules=l1_rules,
-            dependencies=active,
-            l2_handler=l2_handler,
-            evaluation_handler=evaluation_handler,
-            candidate_id=candidate_id,
-            policy_id=policy_id,
-            allow_offline_handlers=allow_offline_handlers,
-        )
+        try:
+            result = _run_pipeline_impl(
+                run_id=run_id,
+                raw_listings=raw_listings,
+                candidate=candidate,
+                preferences=preferences,
+                manifest=manifest,
+                l1_rules=l1_rules,
+                dependencies=active,
+                l2_handler=l2_handler,
+                evaluation_handler=evaluation_handler,
+                candidate_id=candidate_id,
+                policy_id=policy_id,
+                allow_offline_handlers=allow_offline_handlers,
+            )
+        except LLMCallDeferred as exc:
+            result = _deferred_partial_result(
+                active,
+                run_id,
+                exc,
+                candidate_id=candidate_id,
+                policy_id=policy_id,
+            )
+            if owns_connection:
+                commit(active.connection)
+            return result
         if owns_connection:
             commit(active.connection)
         return result
@@ -1697,6 +1857,17 @@ def _run_pipeline_impl(
 
     decisions = [dict(item) for item in decisions]
     counts = derive_counts(decisions, evaluations)
+    material_unresolved_identity = bool(
+        repository.has_material_unresolved_identity()
+        if callable(getattr(repository, "has_material_unresolved_identity", None))
+        else any(
+            raw.get("identity_status") in {"ambiguous", "unidentified"}
+            for raw in saved_raw
+        )
+    ) or any(
+        raw.get("identity_status") in {"ambiguous", "unidentified"}
+        for raw in saved_raw
+    )
     coverage = {
         "raw_listings": len(raw_listings),
         "valid_raw_listings": len(saved_raw),
@@ -1711,14 +1882,7 @@ def _run_pipeline_impl(
         "preliminary_missing_evaluation": list(preliminary_pending),
         "mandatory_work_pending": mandatory_pending,
         "mandatory_work_failed": mandatory_failed,
-        "material_unresolved_identity": (
-            bool(repository.has_material_unresolved_identity())
-            if callable(getattr(repository, "has_material_unresolved_identity", None))
-            else any(
-                raw.get("identity_status") in {"ambiguous", "unidentified"}
-                for raw in saved_raw
-            )
-        ),
+        "material_unresolved_identity": material_unresolved_identity,
         "ambiguous_raw_listings": [
             str(raw.get("raw_listing_id") or raw.get("canonical_url") or "")
             for raw in saved_raw

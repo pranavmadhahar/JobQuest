@@ -14,7 +14,7 @@ from typing import Any, Mapping
 import pytest
 
 import scripts.jobquest_run as runner_module
-from scripts.jobquest_db import DatabaseError
+from scripts.jobquest_db import DatabaseError, close, commit
 from scripts.gmail import GmailPilotState, load_gmail_state, save_gmail_state
 from scripts.jobquest_run import (
     build_dependencies,
@@ -22,7 +22,11 @@ from scripts.jobquest_run import (
     run_request,
 )
 from scripts.llm_hermes import HermesProxyConfig
-from scripts.llm_calls import JsonLLMCallLedger, LLMCallLedger
+from scripts.llm_calls import (
+    JsonLLMCallLedger,
+    LLMCallLedger,
+    LLMCallRateLimited,
+)
 from scripts.opportunity_repository import (
     InMemoryOpportunityRepository,
     JsonOpportunityRepository,
@@ -1403,6 +1407,142 @@ def test_distinct_raw_listings_produce_populated_opportunities(tmp_path: Path) -
     assert result.coverage["confirmed_opportunities"] == 2
 
 
+def _deferred_l2_handler(
+    opportunity: Mapping[str, Any],
+    l1: Any,
+) -> dict[str, Any]:
+    raise LLMCallRateLimited(
+        "Hermes exhausted configured routing after HTTP 429",
+        http_status=429,
+        headers={"Retry-After": "60"},
+        body={"error": {"code": "rate_limited"}},
+        provider="nous",
+        model="upstage/solar-mini-4-5:free",
+    )
+
+
+def test_deferred_llm_returns_partial_with_deferred_work(tmp_path: Path) -> None:
+    manifest = _resolve_existing_manifest(tmp_path)
+    connection = _CountingConnection()
+    dependencies = PipelineDependencies(
+        opportunity_repository=PostgresOpportunityRepository(connection),
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=False,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+
+    result = run_pipeline(
+        run_id="run-deferred-partial",
+        raw_listings=[_raw("1")],
+        candidate={"schema_version": 1},
+        preferences={},
+        manifest=str(manifest),
+        dependencies=dependencies,
+        l2_handler=_deferred_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+
+    assert result.status == "Partial"
+    deferred = result.coverage["deferred_llm_calls"]
+    assert len(deferred) == 1
+    entry = deferred[0]
+    assert entry["attempt"] == 1
+    assert entry["logical_call_id"].startswith("l2:")
+    assert entry["opportunity_id"]
+    assert entry["next_eligible_at"] > entry["recorded_at"]
+    assert entry["error_details"]["http_status"] == 429
+
+    commit(connection)
+    stored = dependencies.run_checkpoint_repository.get("run-deferred-partial")
+    assert stored is not None
+    assert stored["status"] == "Partial"
+    assert stored["result"]["status"] == "Partial"
+    assert stored["result"]["coverage"]["deferred_llm_calls"] == deferred
+    close(connection)
+
+
+def test_run_request_returns_partial_exit_for_deferred_llm(tmp_path: Path) -> None:
+    connection = _CountingConnection()
+    dependencies = PipelineDependencies(
+        opportunity_repository=PostgresOpportunityRepository(connection),
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=False,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+
+    output, exit_code = run_request(
+        _request(tmp_path, raw=[_raw("1")]),
+        dependencies=dependencies,
+        l2_handler=_deferred_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+
+    assert exit_code == 3
+    assert output["ok"] is True
+    assert output["status"] == "Partial"
+    assert output["result"]["status"] == "Partial"
+    deferred = output["result"]["coverage"]["deferred_llm_calls"]
+    assert len(deferred) == 1
+    assert deferred[0]["logical_call_id"].startswith("l2:")
+    assert deferred[0]["error_details"]["http_status"] == 429
+
+
+def test_deferred_run_resumes_with_a_new_attempt_after_the_reset(tmp_path: Path) -> None:
+    manifest = _resolve_existing_manifest(tmp_path)
+    connection = _CountingConnection()
+    dependencies = PipelineDependencies(
+        opportunity_repository=PostgresOpportunityRepository(connection),
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=False,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+
+    first = run_pipeline(
+        run_id="run-deferred-resume",
+        raw_listings=[_raw("1")],
+        candidate={"schema_version": 1},
+        preferences={},
+        manifest=str(manifest),
+        dependencies=dependencies,
+        l2_handler=_deferred_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+    assert first.status == "Partial"
+    assert len(first.coverage["deferred_llm_calls"]) == 1
+
+    for call in dependencies.ledger.calls.values():
+        if call.status == "DEFERRED":
+            call.next_eligible_at = "2020-01-01T00:00:00+00:00"
+
+    second = run_pipeline(
+        run_id="run-deferred-resume",
+        raw_listings=[_raw("1")],
+        candidate={"schema_version": 1},
+        preferences={},
+        manifest=str(manifest),
+        dependencies=dependencies,
+        l2_handler=_approved_l2_handler,
+        evaluation_handler=_approved_evaluation_handler,
+    )
+
+    assert second.status == "Completed"
+    assert second.errors == []
+    logical_id = first.coverage["deferred_llm_calls"][0]["logical_call_id"]
+    attempts = dependencies.ledger.attempts_for("run-deferred-resume", logical_id)
+    assert [attempt.attempt for attempt in attempts] == [1, 2]
+    assert attempts[0].status == "DEFERRED"
+    assert attempts[1].status == "SUCCEEDED"
+
+
 def test_direct_pipeline_rejects_offline_defaults_in_operational_mode(
     tmp_path: Path,
 ) -> None:
@@ -1891,6 +2031,15 @@ def test_runner_accepts_supplied_verification_attempts_after_identity_resolution
 
     assert second_code == 0
     assert second["status"] == "Completed"
+    logical_id = f"l2:{opportunity_id}:policy"
+    first_attempts = dependencies.ledger.attempts_for("run-evidence-first", logical_id)
+    second_attempts = dependencies.ledger.attempts_for("run-evidence-second", logical_id)
+    assert len(first_attempts) == 1
+    assert first_attempts[0].status == "SUCCEEDED"
+    assert first_attempts[0].call_id == logical_id
+    assert len(second_attempts) == 1
+    assert second_attempts[0].status == "SUCCEEDED"
+    assert second_attempts[0].call_id != logical_id
     assert len(second["result"]["evaluations"]) == 2
 
 
