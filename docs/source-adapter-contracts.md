@@ -41,16 +41,15 @@ Every source adapter must expose a consistent interface.
 The conceptual interface is:
 
 ```python
-class JobSourceAdapter:
-    def get_capabilities(self) -> dict:
-        ...
+# The current adapters expose module-level functions rather
+# than a shared JobSourceAdapter class.
 
-    def validate_task(self, task: dict) -> None:
-        ...
-
-    def execute(self, task: dict) -> dict:
-        ...
+get_capabilities() -> dict
+validate_task(task) -> validation_result
+execute_task(task) -> dict
 ```
+
+The REST adapters (Jooble and Adzuna) execute requests through execute_task. The Apify adapters (Naukri and Indeed) expose execute_task to start an asynchronous Actor run and collect_run to check its status and retrieve results. The adapters share a common result envelope but do not implement a single object-oriented adapter class.
 
 The methods have the following responsibilities.
 
@@ -114,7 +113,7 @@ A task should contain the following information where applicable:
 | `task_id` | Stable identifier for the planned task |
 | `source_id` | Source adapter identifier |
 | `role_family_id` | Associated candidate role family |
-| `search_terms` | Search terms assigned to the task |
+| `queries` | Search queries assigned to the task |
 | `locations` | Locations assigned to the task |
 | `action` | Search or continuation action |
 | `page_token` | Provider continuation information, when applicable |
@@ -128,7 +127,7 @@ Example:
   "task_id": "task_example_001",
   "source_id": "adzuna",
   "role_family_id": "business_development",
-  "search_terms": ["Business Development Manager"],
+  "queries": ["Business Development Manager"],
   "locations": ["Delhi NCR"],
   "action": "search",
   "page_token": null,
@@ -158,22 +157,14 @@ Conceptually:
     "next_page_token": null
   },
   "usage": {
-    "requests": null,
-    "compute_units": null,
-    "estimated_cost": null,
-    "currency": null,
-    "duration_ms": null
+    "requests": 1
   },
-  "metadata": {
-    "retrieved_at": null,
-    "provider_request_id": null,
-    "partial_results": false,
-    "completed_requests": 0,
-    "retry_after_seconds": null
-  },
+  "metadata": {},
   "error": null
 }
 ```
+
+This example illustrates the richer result envelope used by the REST adapters. The Apify adapters return the common fields task_id, source_id, status, records, metadata and usage, but do not currently return the same pagination object. Their usage request count represents HTTP requests made to the Apify API, not Actor compute units or monetary cost. Optional fields vary by adapter and execution outcome.
 
 The fields are described below.
 
@@ -192,11 +183,11 @@ The workflow decides whether the task should be resumed or retried. Partial resu
 
 Use the common execution statuses:
 
-- `completed`
-- `failed`
-- `blocked`
+- `completed` – The search or collection operation completed successfully.
+- `running` – An asynchronous Apify Actor run is still active.
+- `failed` – The operation failed or returned an unusable result.
 
-The workflow maintains the broader task lifecycle, including `planned` and `running`.
+The workflow maintains the broader task lifecycle, including planned. The Apify adapters may also return running while an Actor execution is in progress. The workflow must distinguish that state from a completed search.
 
 A provider response containing no results may still represent a successfully completed search. Do not classify an empty result set as an execution failure.
 
@@ -229,22 +220,13 @@ The shared normalisation layer is responsible for converting these records into 
 
 ### 5.3 Pagination
 
-Return pagination information separately from job records.
+Pagination behaviour is source-specific:
+- Jooble and Adzuna: Support adapter-level page continuation. Each execution retrieves one page. When more results are available, the adapter returns pagination.has_more and a numeric pagination.next_page_token. A subsequent task uses the continue action and the returned page_token.
+- Naukri: Does not expose adapter-level continuation. Its Actor input includes maxPages, which controls pagination performed internally by the Actor.
+- Indeed: Does not expose adapter-level continuation. The Actor processes the configured search terms and result limit.
+The Apify adapters use asynchronous execution and separate collection. Actor status checks and dataset retrieval must not be described as page continuation.
 
-When pagination is supported:
-
-- `has_more` indicates whether the provider reports further results.
-- `next_page_token` contains the continuation information required for the next request.
-
-The continuation value may be a page number, cursor, URL or other provider-specific value.
-
-The adapter owns the interpretation and use of that value.
-
-Do not expose provider-specific continuation mechanics to the adaptive planner.
-
-When no further results are available, return `has_more: false`.
-
-When pagination is unsupported, return no continuation token and indicate that pagination is unavailable through the adapter's capabilities.
+The workflow must not assume that every source returns a pagination object.
 
 ### 5.4 Usage information
 
@@ -330,12 +312,12 @@ The initial planner configuration declares the following capabilities.
 
 These declarations are the current planning contract and must be verified against the actual provider interface before implementing or executing each adapter.
 
-| Source | Query mode | Location mode | Pagination |
-|---|---|---|---|
-| Jooble | Single | Single | Yes |
-| Adzuna | Single | Single | Yes |
-| Naukri Actor | Multiple | Multiple | Yes |
-| Indeed Actor | Multiple | Multiple | Yes |
+| Source       | Query mode       | Location mode | Adapter pagination | Execution         |
+|--------------|------------------|---------------|--------------------|------------------|
+| Jooble       | Single           | Single        | Yes                | Synchronous REST |
+| Adzuna       | Single           | Single        | Yes                | Synchronous REST |
+| Naukri Actor | Multiple         | Multiple      | No                 | Asynchronous Apify |
+| Indeed Actor | Multiple (max 10)| Single        | No                 | Asynchronous Apify |
 
 ### 7.1 Jooble
 
@@ -385,9 +367,9 @@ The adapter must:
 - Report Actor execution status, usage and failures.
 - Handle continuation only if the selected Actor exposes a supported mechanism.
 
-Actor input fields and pagination behaviour must be confirmed from the selected Actor's documentation before implementation.
+Naukri accepts multiple search queries and multiple locations in one Actor input. The adapter configures Actor-side pagination through maxPages (default 5, maximum 50). This is not adapter-level page continuation. The adapter starts one asynchronous Actor run and exposes a separate collection operation. It does not automatically poll or retry the Actor run.
 
-Do not enable paid proxy configurations or other chargeable features without explicit approval.
+The current Actor input enables Apify Proxy. Confirm its applicable account costs and obtain approval before using or changing chargeable configurations.
 
 ### 7.4 Indeed Apify Actor
 
@@ -402,9 +384,9 @@ The adapter must:
 - Report Actor execution status, usage and failures.
 - Handle continuation only if the selected Actor exposes a supported mechanism.
 
-Actor input fields and pagination behaviour must be confirmed from the selected Actor's documentation before implementation.
+Indeed accepts multiple search queries (up to 10) but exactly one location per Actor run. The default results_wanted value is 20, with a maximum of 50 per search term. The adapter starts one asynchronous Actor run and exposes a separate collection operation. It does not provide adapter-level pagination, automatic polling or automatic retries. The Actor configuration declares internal retries; these should not be confused with retries performed by the JobQuest adapter.
 
-Do not enable paid proxy configurations or other chargeable features without explicit approval.
+The current Actor input enables Apify Proxy. Confirm its applicable account costs and obtain approval before using or changing chargeable configurations.
 
 ## 8. Normalisation and data integrity
 
@@ -456,6 +438,8 @@ Requirements:
 9. Do not claim that a source was searched when execution did not occur.
 
 If an adapter cannot establish that an operation is permitted within the available resource allowance, it must not proceed with potentially chargeable execution.
+
+Both Apify adapters configure useApifyProxy: true in their Actor input. Naukri and Indeed each have a local default daily Actor-run limit of one. These are JobQuest safeguards, not statements of the user's Apify account quota, Actor pricing or free-tier allowance. Naukri also configures limits for maximum jobs, pages and concurrency; Indeed configures limits for results per search term and total records.
 
 The workflow must preserve pending tasks and report incomplete source coverage.
 
