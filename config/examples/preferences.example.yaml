@@ -49,6 +49,11 @@ job_search:
 
 
 discovery:
+  # Active planner role families, terms, locations and policy are derived
+  # from these preferences by scripts/planner_config_adapter.py; source
+  # capabilities/limits come from the wired adapters.
+  # config/examples/search-planner.json is reference/schema material only;
+  # it is not an active source of settings.
   configured_search:
     enabled: true
 
@@ -160,11 +165,27 @@ reporting:
     record_assessment_completeness: true
 
   # The Tracker/Run History schema is fixed in reporting.md.
-  # Spreadsheet ID and worksheet names are local-only in config/examples/sheets.example.json.
+  # Sheets is optional. For the standalone runner, Sheets is controlled by
+  # the request's reporting object, not by this preferences file:
+  #   reporting.sheets_config: config/local/sheets.json
+  #   reporting.sheets_enabled: true
+  # For a run without Sheets, omit reporting.sheets_config and either omit
+  # reporting.sheets_enabled or set it to false; the runner builds no Sheets
+  # service. Do not use reporting.google_sheets.enabled; that key is not part
+  # of the runner request schema and is rejected as an unknown reporting field.
+  # Library callers that inject both sheets_writer and run_history_writer use
+  # those adapters directly and bypass this request schema; supplying only one
+  # falls back to request-based construction. Do not add a duplicate
+  # enablement key here.
+  # Copy config/examples/sheets.example.json to config/local/sheets.json and set
+  # a valid spreadsheet ID/worksheet names locally before enabling. The
+  # google_sheets object inside a sheets_config file is the credential/worksheet
+  # schema (spreadsheet_id, tracker_sheet, run_history_sheet), not the runner
+  # enablement flag.
+  # Spreadsheet ID and worksheet names are local-only in config/local/sheets.json;
+  # config/examples/sheets.example.json is the tracked template.
   # Normal runs use the existing spreadsheet and never create a replacement.
-  # Set spreadsheet_id locally; an empty ID stops normal runs with an error.
-  google_sheets:
-    enabled: true
+  # An empty spreadsheet_id stops normal runs with an error when Sheets is enabled.
 
   explain:
     suitability: true

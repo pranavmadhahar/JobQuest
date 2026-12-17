@@ -95,6 +95,13 @@ when relative; absolute paths are allowed):
 }
 ```
 
+To disable Sheets, omit `"sheets_config"` and either omit
+`"sheets_enabled"` or set it to false. With no `sheets_config`, Sheets is
+disabled by default; setting `"sheets_enabled": false` also disables Sheets
+when a `sheets_config` is supplied. Do not use
+`"google_sheets": {"enabled": false}`; that is not a valid runner reporting
+field and is rejected as an unknown field.
+
 The research/verification example assumes a pre-existing opportunity linked by
 `linked_opportunity_id`. A brand-new listing has no generated opportunity ID
 until the first pipeline run; supply evidence on a rerun/recovery with that
@@ -124,6 +131,10 @@ Fields:
 - `reporting.sheets_enabled` defaults to true only when `sheets_config` is
   supplied; without a Sheets configuration no Sheets adapter is built. This is
   a runner-side safety default, not a silent JSON fallback.
+- To disable Sheets, omit `reporting.sheets_config` and either omit
+  `reporting.sheets_enabled` or set it to false; with no `sheets_config`,
+  Sheets is disabled by default. `reporting.google_sheets.enabled` is not a
+  valid runner reporting field and is rejected as unknown.
 - `reporting.gmail_enabled` defaults to false. Enabling it requires
   `gmail_state_path` and a positive `gmail_run_number`. If the Gmail state is
   enabled but no authorized sender is supplied, the runner fails closed. When
@@ -343,6 +354,10 @@ The Gmail workbook uses the base 22-column `Tracker` headers and rows; any v2
 assessment fields kept pipeline-internal and not written as workbook columns.
 
 Sheets reporting uses the existing base 22/20 and v2 32/24 upsert and Run History append paths through small adapters in `scripts/jobquest_run.py`. The adapters inspect the existing `Tracker` and `Run History` headers, convert rows, and call `upsert_opportunities`/`upsert_opportunities_v2` and `append_run_history`/`append_run_history_v2` as appropriate; they do not reimplement URL preservation, protected-column rules, or Run History idempotency. The Sheets service is built by `scripts/jobquest_sheets.get_service` through JobQuest's project-owned Google OAuth credential integration; a global Hermes credential fallback is not used.
+
+**Disabling Sheets.** Sheets is optional. For a standalone runner run without Sheets, omit `reporting.sheets_config` and either omit `reporting.sheets_enabled` or set it to false. With no `sheets_config`, Sheets is disabled by default; setting `sheets_enabled: false` also disables Sheets when a `sheets_config` is supplied, and the runner then builds no Sheets service. This is independent of Gmail. Do not use `reporting.google_sheets.enabled`; it is not part of the runner request schema and is rejected as an unknown reporting field. The `google_sheets` object inside a `sheets_config` file is the credential/worksheet schema (`spreadsheet_id`, `tracker_sheet`, `run_history_sheet`), not the runner enablement flag.
+
+The request keys above control the standalone runner's adapter construction. A library caller that injects both `sheets_writer` and `run_history_writer` uses those adapters directly and does not consult `reporting.sheets_enabled`; supplying only one falls back to request-based construction. Inject both or neither.
 
 Gmail remains disabled by default. When explicitly enabled, the existing
 `scripts/gmail.py` pilot policy, state file, caps, recipient validation, content
