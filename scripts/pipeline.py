@@ -312,6 +312,23 @@ def _stable_hash(value: Any) -> str:
     ).hexdigest()
 
 
+def _ledger_attempt(
+    ledger: Any,
+    scope: str,
+    logical_call_id: str,
+    attempt: int = 1,
+) -> Any | None:
+    """Return the persisted attempt for a logical call in a run scope."""
+
+    if ledger is None:
+        return None
+    attempts = ledger.attempts_for(scope, logical_call_id)
+    for candidate in attempts:
+        if candidate.attempt == attempt:
+            return candidate
+    return attempts[-1] if attempts else None
+
+
 def _resolve_attempt_call_id(
     ledger: Any,
     logical_call_id: str,
@@ -326,18 +343,18 @@ def _resolve_attempt_call_id(
     the same logical ID already exists in another run.
     """
 
-    if attempt != 1:
-        return f"{logical_call_id}:attempt:{attempt}"
     if ledger is None or not hasattr(ledger, "get"):
-        return logical_call_id
+        return logical_call_id if attempt == 1 else f"{logical_call_id}:attempt:{attempt}"
     existing = ledger.get(logical_call_id)
-    if existing is None:
+    if attempt == 1:
+        if existing is None or getattr(existing, "scope", None) == scope:
+            return logical_call_id
+        if getattr(existing, "logical_call_id", None) == logical_call_id:
+            return f"{logical_call_id}:run:{scope}"
         return logical_call_id
-    if getattr(existing, "scope", None) == scope:
-        return logical_call_id
-    if getattr(existing, "logical_call_id", None) == logical_call_id:
-        return f"{logical_call_id}:run:{scope}"
-    return logical_call_id
+    # Every later attempt is scoped by run so a logical call resumed in a
+    # different run cannot collide with an attempt recorded elsewhere.
+    return f"{logical_call_id}:attempt:{attempt}:{scope}"
 
 
 def _ledger_invoke(
@@ -1374,8 +1391,8 @@ def _run_pipeline_impl(
                     raise ScreeningError(
                         "L2 correction is not permitted for this call"
                     )
-                existing_correction = (
-                    ledger.get(correction_call_id) if ledger is not None else None
+                existing_correction = _ledger_attempt(
+                    ledger, run_id, correction_call_id, 1
                 )
                 if (
                     existing_correction is not None
@@ -1413,21 +1430,19 @@ def _run_pipeline_impl(
                     return validate_l2_payload(payload, l1)
                 except (ScreeningError, EvaluationError) as correction_exc:
                     if ledger is not None:
-                        correction_call = ledger.get(correction_call_id)
+                        correction_call = _ledger_attempt(ledger, run_id, correction_call_id, 1)
                         if (
                             correction_call is not None
                             and correction_call.status == "SUCCEEDED"
                         ):
                             ledger.mark_invalid_output(
-                                correction_call_id,
+                                correction_call.call_id,
                                 reason=str(correction_exc),
                             )
                     raise
 
             try:
-                existing_l2 = (
-                    ledger.get(l2_call_id) if ledger is not None else None
-                )
+                existing_l2 = _ledger_attempt(ledger, run_id, l2_call_id, 1)
                 if (
                     existing_l2 is not None
                     and existing_l2.status == "INVALID_OUTPUT"
@@ -1471,13 +1486,10 @@ def _run_pipeline_impl(
                 # Defer/Retain and never a silent success.
                 l2 = None
                 if ledger is not None:
-                    l2_call = ledger.get(l2_call_id)
-                    if (
-                        l2_call is not None
-                        and l2_call.status == "SUCCEEDED"
-                    ):
+                    l2_call = _ledger_attempt(ledger, run_id, l2_call_id, 1)
+                    if l2_call is not None and l2_call.status == "SUCCEEDED":
                         ledger.mark_invalid_output(
-                            l2_call_id, reason=str(exc)
+                            l2_call.call_id, reason=str(exc)
                         )
                 try:
                     l2 = run_l2_correction(str(exc))

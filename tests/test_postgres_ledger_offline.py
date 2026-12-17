@@ -344,11 +344,11 @@ def test_rate_limited_call_is_deferred_then_retried_with_a_new_attempt_id() -> N
     attempts = ledger.attempts_for("run-resume-1", "l2:opp-1:policy-1")
     assert [call.call_id for call in attempts] == [
         "l2:opp-1:policy-1",
-        "l2:opp-1:policy-1:attempt:2",
+        "l2:opp-1:policy-1:attempt:2:run-resume-1",
     ]
     assert [call.idempotency_key for call in attempts] == [
         "l2:opp-1:policy-1",
-        "l2:opp-1:policy-1:attempt:2",
+        "l2:opp-1:policy-1:attempt:2:run-resume-1",
     ]
     assert calls == ["429", "attempt-2"]
 
@@ -365,6 +365,76 @@ def test_rate_limited_call_is_deferred_then_retried_with_a_new_attempt_id() -> N
     )
     assert reused == payload
     assert calls == ["429", "attempt-2"]
+
+
+def test_attempt_ids_are_scoped_across_runs() -> None:
+    ledger = LLMCallLedger()
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=timezone.utc)
+
+    def limited() -> dict[str, Any]:
+        raise LLMCallRateLimited(
+            "rate limited",
+            http_status=429,
+            headers={"Retry-After": "60"},
+            body={"error": {"code": "rate_limited"}},
+            provider="nous",
+            model="upstage/solar-mini-4-5:free",
+        )
+
+    def invoke() -> dict[str, Any]:
+        return {"outcome": "RETAIN"}
+
+    common = {
+        "stage": "L2",
+        "purpose": "contextual_screening",
+        "input_value": {"opportunity_id": "opp-1"},
+    }
+    with pytest.raises(LLMCallDeferred):
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="l2:opp-1:policy-1",
+            scope="run-a",
+            **common,
+            invoke=limited,
+            now=now,
+        )
+    _ledger_invoke(
+        ledger,
+        None,
+        call_id="l2:opp-1:policy-1",
+        scope="run-a",
+        **common,
+        invoke=invoke,
+        now=now + timedelta(seconds=61),
+    )
+
+    with pytest.raises(LLMCallDeferred):
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="l2:opp-1:policy-1",
+            scope="run-b",
+            **common,
+            invoke=limited,
+            now=now + timedelta(seconds=61),
+        )
+    _ledger_invoke(
+        ledger,
+        None,
+        call_id="l2:opp-1:policy-1",
+        scope="run-b",
+        **common,
+        invoke=invoke,
+        now=now + timedelta(seconds=122),
+    )
+
+    run_a = ledger.attempts_for("run-a", "l2:opp-1:policy-1")
+    run_b = ledger.attempts_for("run-b", "l2:opp-1:policy-1")
+    assert len(run_a) == 2 and len(run_b) == 2
+    assert run_a[1].call_id == "l2:opp-1:policy-1:attempt:2:run-a"
+    assert run_b[1].call_id == "l2:opp-1:policy-1:attempt:2:run-b"
+    assert run_a[1].call_id != run_b[1].call_id
 
 
 def test_postgres_ledger_uncertain_call_is_reconciled_not_retried() -> None:
