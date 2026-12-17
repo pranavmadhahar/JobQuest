@@ -2,6 +2,8 @@
 name = "jobquest"
 version = "0.1.0"
 requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "pytest>=9.2.0",
     "PyYAML>=6.0.2",

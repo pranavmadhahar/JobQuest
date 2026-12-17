@@ -516,3 +516,7 @@ It does not create external accounts, alter candidate-managed records or profile
 | [Implementation scripts](scripts/) | Authoritative implementation for planning, adapters, evaluation, screening, verification, reporting, persistence, migrations and the runner. |
 
 The implementation, approved design documents and configuration are the technical sources of truth. This README provides the product overview, installation and verification entry points, and links to detailed operational procedures; implementation evidence and outstanding limitations remain in the status documents.
+
+## License
+
+JobQuest is licensed under the [MIT License](LICENSE).
