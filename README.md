@@ -2,13 +2,36 @@
 
 **AI-powered Personalized Job Search and Career Intelligence**
 
-JobQuest is an on-demand, AI-assisted personal job-search and career intelligence assistant designed to adapt to an individual candidate's experience, career goals, requirements and preferences. It goes beyond conventional job search by combining personalized opportunity discovery, contextual experience assessment and employer intelligence to help candidates identify relevant opportunities and make better-informed career decisions.
+JobQuest is an on-demand, AI-assisted personal job consultant and career intelligence assistant designed to adapt to an individual candidate's experience, career goals, requirements and preferences. It goes beyond conventional job search by combining personalized opportunity discovery, contextual experience assessment and employer intelligence to help candidates identify relevant opportunities and make better-informed career decisions.
 
 Its configurable approach allows candidates to tailor how opportunities are discovered, evaluated and presented according to their particular needs. Rather than relying on generic keyword matching or predefined criteria, JobQuest uses contextual assessment to consider the candidate's background alongside the actual expectations and requirements of each role.
 
 JobQuest brings these capabilities together in a controlled workflow, leveraging the AI runtime, model selection and agent orchestration provided by **Hermes**.
 
-Designed for one candidate per installation, JobQuest is an advisory assistant that keeps the candidate in control of career decisions, configuration and external actions.
+Designed for one candidate per installation, JobQuest acts as a personalized career advisory assistant, keeping the candidate in control of career decisions, configuration and external actions.
+
+### Quick Start with Hermes
+
+JobQuest is designed to work within the Hermes Agent environment. If Hermes is already installed, you can get started by cloning the repository and asking Hermes to help configure the project for your needs.
+
+1. Install and configure [Hermes Agent](https://hermesagent.nousresearch.com/) following its installation instructions.
+2. Clone the JobQuest repository and enter the project directory:
+
+   ```bash
+   git clone https://github.com/pranavmadhahar/JobQuest.git
+   cd JobQuest
+
+3. Start Hermes from the JobQuest project directory:
+
+   ```bash
+   hermes
+   ```
+
+4. Ask Hermes to inspect the project, guide you through its setup requirements, initialize your local configuration and personalize JobQuest according to your career goals, experience, preferences and requirements.
+
+Hermes can guide you through the setup process, explain configuration choices and help prepare the project for use. Review and approve configuration changes and external integrations before activating them.
+
+For manual installation, database setup, configuration details and verification procedures, see the sections below.
 
 ## Contents
 
@@ -331,6 +354,8 @@ For a local resume, set `candidate.resume.provider` to `local` (or `file`/`files
 1. `candidate.resume.path` when non-empty.
 2. Legacy `candidate.resume.file_path` when `path` is absent or empty.
 3. `candidate.resume.file_id` as a local-path fallback when neither path is supplied.
+
+These configurations allow candidates to personalize JobQuest's opportunity discovery, contextual assessment and related workflows according to their individual career goals, requirements and preferences.
 
 Supported formats are DOCX, text-based PDF and plain text. Relative `path` and `file_path` values resolve against the process working directory; relative `file_id` paths resolve against the JobQuest project root. Absolute paths are recommended.
 
