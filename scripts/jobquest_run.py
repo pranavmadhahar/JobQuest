@@ -39,11 +39,13 @@ try:
     from . import jobquest_sheets
     from .gmail import GmailPilotState, load_gmail_state, save_gmail_state
     from .jobquest_db import (
+        acquire_run_lock,
         DatabaseError,
         close,
         commit,
         connect,
         load_database_settings,
+        release_run_lock,
         rollback,
     )
     from .llm_adapters import (
@@ -76,11 +78,13 @@ except ImportError:  # direct script execution: python scripts/jobquest_run.py
     from scripts import jobquest_sheets
     from scripts.gmail import GmailPilotState, load_gmail_state, save_gmail_state
     from scripts.jobquest_db import (
+        acquire_run_lock,
         DatabaseError,
         close,
         commit,
         connect,
         load_database_settings,
+        release_run_lock,
         rollback,
     )
     from scripts.llm_adapters import (
@@ -1367,6 +1371,7 @@ def _run_request_body(
     hermes_config: HermesProxyConfig | None = None
     pipeline_error: BaseException | None = None
     connection_committed = False
+    run_lock_held = False
 
     try:
         normalized = _normalize_request(request)
@@ -1548,6 +1553,27 @@ def _run_request_body(
         if history_adapter is not None:
             active_dependencies.run_history_writer = history_adapter
 
+        run_lock_held = False
+        if (
+            owns_connection
+            and active_connection is not None
+            and isinstance(active_dependencies.opportunity_repository, PostgresOpportunityRepository)
+        ):
+            if not acquire_run_lock(active_connection, normalized["run_id"]):
+                return (
+                    _error_output(
+                        code="CONFIGURATION_ERROR",
+                        message=(
+                            f"another run is active for run_id "
+                            f"{normalized['run_id']!r}"
+                        ),
+                        exit_code=EXIT_CONFIGURATION_ERROR,
+                        request_id=request_id,
+                    ),
+                    EXIT_CONFIGURATION_ERROR,
+                )
+            run_lock_held = True
+
         pipeline_dependencies = replace(active_dependencies, owns_connection=False)
         pipeline_kwargs: dict[str, Any] = {
             "run_id": normalized["run_id"],
@@ -1647,6 +1673,8 @@ def _run_request_body(
             EXIT_INTERNAL_ERROR,
         )
     finally:
+        if run_lock_held and active_connection is not None:
+            release_run_lock(active_connection, normalized["run_id"])
         if proxy_context is not None:
             original = pipeline_error
             try:

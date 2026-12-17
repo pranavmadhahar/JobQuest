@@ -1464,6 +1464,114 @@ def test_deferred_llm_returns_partial_with_deferred_work(tmp_path: Path) -> None
     close(connection)
 
 
+class _LockConnection(FakeConnection):
+    def __init__(self, *, acquire_result: bool = True) -> None:
+        super().__init__()
+        self.acquire_result = acquire_result
+        self.lock_events: list[str] = []
+        self.committed = False
+        self.closed = False
+
+    def cursor(self):
+        connection = self
+
+        class _Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+                stripped = " ".join(sql.split())
+                if "pg_try_advisory_lock" in stripped:
+                    connection.lock_events.append("acquire")
+                elif "pg_advisory_unlock" in stripped:
+                    connection.lock_events.append("release")
+                elif "set_config" in stripped:
+                    pass
+
+            def fetchone(self) -> Any:
+                return (connection.acquire_result,)
+
+            def fetchall(self) -> list[Any]:
+                return []
+
+            def close(self) -> None:
+                return None
+
+        return _Cursor()
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_run_request_acquires_and_releases_postgres_run_lock(tmp_path: Path) -> None:
+    connection = _LockConnection()
+    dependencies = PipelineDependencies(
+        opportunity_repository=PostgresOpportunityRepository(connection),
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=True,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+
+    def _completed_runner(**_: Any) -> PipelineResult:
+        return _result("Completed")
+
+    output, exit_code = run_request(
+        _request(tmp_path, raw=[_raw("1")], run_id="run-lock-1"),
+        dependencies=dependencies,
+        pipeline_runner=_completed_runner,
+        allow_offline_handlers=True,
+    )
+
+    assert exit_code == 0
+    assert output["status"] == "Completed"
+    assert connection.lock_events == ["acquire", "release"]
+    assert connection.committed is True
+    assert connection.closed is True
+
+
+def test_run_request_rejects_contended_postgres_run_lock(tmp_path: Path) -> None:
+    connection = _LockConnection(acquire_result=False)
+    dependencies = PipelineDependencies(
+        opportunity_repository=PostgresOpportunityRepository(connection),
+        run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
+        ledger=LLMCallLedger(),
+        connection=connection,
+        owns_connection=True,
+        default_research={"basis": "offline_fixture"},
+        default_verification_attempts=_verification_attempts(),
+    )
+    runner_calls = 0
+
+    def _runner(**_: Any) -> PipelineResult:
+        nonlocal runner_calls
+        runner_calls += 1
+        return _result("Completed")
+
+    output, exit_code = run_request(
+        _request(tmp_path, raw=[_raw("1")], run_id="run-lock-2"),
+        dependencies=dependencies,
+        pipeline_runner=_runner,
+        allow_offline_handlers=True,
+    )
+
+    assert exit_code == 5
+    assert runner_calls == 0
+    assert "another run is active" in output["error"]["message"]
+    assert connection.lock_events == ["acquire"]
+
+
 def test_run_request_returns_partial_exit_for_deferred_llm(tmp_path: Path) -> None:
     connection = _CountingConnection()
     dependencies = PipelineDependencies(
