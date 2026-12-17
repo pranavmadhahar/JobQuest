@@ -14,7 +14,7 @@ Designed for one candidate per installation, JobQuest acts as a personalized car
 
 JobQuest is designed to work within the Hermes Agent environment. If Hermes is already installed, you can get started by cloning the repository and asking Hermes to help configure the project for your needs.
 
-1. Install and configure [Hermes Agent](https://hermesagent.nousresearch.com/) following its installation instructions.
+1. Install and configure [Hermes Agent](https://hermesagent.com/docs/getting-started/installation) following its installation instructions.
 2. Clone the JobQuest repository and enter the project directory:
 
    ```bash
