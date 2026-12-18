@@ -422,3 +422,17 @@ JSON persistence is available only for offline tests or explicitly configured of
 The Hermes discovery plugin tools (`jobquest_search`, `jobquest_resume`, `jobquest_expand`) execute discovery planning and source tasks. They do not replace the full evaluation/reporting pipeline. When a full operational run is requested, invoke the Python pipeline with PostgreSQL dependencies enabled and preserve execution state; do not run a JSON-backed operational session merely because a discovery tool is in use.
 
 Do not create or alter PostgreSQL databases, roles, migrations, or credentials from skill execution. Those remain separate operational actions with their own authorization and backup.
+
+### 11.8 Native Hermes integration plugin
+
+The repository contains a separate thin Hermes integration plugin at `plugins/hermes_broker` (manifest name `jobquest-broker`). It is not a JobQuest-owned LLM broker or subsystem and does not contain provider clients, model selection, fallback routing, retries, proxy lifecycle, or database/Sheets/Gmail operations.
+
+The plugin registers one strictly validated tool, `jobquest_run`, and auxiliary tasks `jobquest_l2` and `jobquest_evaluation`. Its handlers call the host-owned `ctx.llm.complete_structured(...)` for L2, evaluation and invalid-output correction, then delegate to the existing `scripts.jobquest_run` dependency builder and `scripts.pipeline.run_pipeline`. Advisory locking, transaction ownership, commit/rollback, ledger, checkpoint and recovery semantics remain in the existing runner/pipeline. JobQuest retains business prompts, structured schemas, application-level validation, correction and persistence logic.
+
+The operator supplies the database connection (`JOBQUEST_DATABASE_URL` or discrete `JOBQUEST_DB_*` settings) and the existing candidate/preferences/manifest paths. Defaults are `config/local/candidate.yaml`, `config/local/preferences.yaml` and `references/manifest.yaml`. Do not request provider, model or task overrides from the plugin; the host owns routing, credentials and model lifecycle.
+
+For an installed copy outside the repository checkout, set `JOBQUEST_PLUGIN_ROOT` to the JobQuest repository root. Without it, import/registration fails closed with a root-resolution error. This is required repository-root configuration for installed-copy operation.
+
+Use an isolated `HERMES_HOME` and a fake `ctx.llm` for tests. Do not install, enable, trust or activate the plugin in the active Hermes environment. Verify with `hermes plugins validate --install-deps plugins/hermes_broker` and `hermes plugins doctor plugins/hermes_broker`; the plugin declares five Python dependencies. No live model, provider/fallback, operational discovery, Sheets write or Gmail send has been verified. The direct runner's built-in proxy remains the interim bridge until the native path and any fallback are separately verified.
+
+The no-URL identity fix is in `scripts/opportunity_repository.py::resolve_raw_listing`: the identity-review INSERT now has five parameters for five placeholders. URL-present linking/source behavior is unchanged. Ambiguous no-URL listings get an open review; repeats reuse the raw/review; a new same-content ingest gets its own review rather than a speculative merge. See `tests/test_postgres_identity_no_url.py`.

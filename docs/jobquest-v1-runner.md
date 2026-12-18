@@ -326,9 +326,18 @@ Operational persistence uses PostgreSQL migrations `0001`–`0004`; `0004` adds 
 - A provider 429 with a declared `Retry-After`/reset is persisted as a `DEFERRED` attempt, and the run returns `Partial`. The runner does not retry early, sleep through the reset, or treat the deferral as a terminal failure. Re-running the same run ID after eligibility records a new attempt and resumes; successful snapshots and completed checkpoints are reused. Logical call IDs stay stable; attempt 1 may use the logical ID when new, while later attempts include the run ID so a resumed run cannot collide with another run's attempt.
 - Invalid structured L2 output gets one focused correction. The original attempt becomes `INVALID_OUTPUT`; a successful correction is `SUCCEEDED`. Transport failures, timeouts and 429s are not corrected. Without a correction the opportunity is `Not Evaluated`/`Partial`; the ledger preserves the error provenance and attempt history.
 - `run_request` acquires a PostgreSQL session advisory lock when it owns the connection and its opportunity repository is `PostgresOpportunityRepository`. If another session holds the same run ID, the runner returns exit code `5` with `another run is active for run_id ...` and does not invoke the pipeline. The lock is released in `finally`; caller-provided connections and offline paths skip it. Migration processes do not take the lock.
-- The full offline suite passed `856 passed, 6 skipped`; the disposable PostgreSQL integration suite passed `6 passed` with `0004` applied. These are hermetic/disposable-database results, not a live operational run.
+- The full offline suite passed `864 passed, 12 skipped` when the PostgreSQL integration DSNs are unset; the native plugin unit suite passed `8 passed`, the native plugin PostgreSQL suite passed `4 passed`, the direct PostgreSQL suite passed `6 passed` with `0004` applied, and the new no-URL identity regression passed `2 passed`. These are hermetic/disposable-database results, not a live operational run.
 
-The built-in Hermes proxy remains the interim bridge. JobQuest is a separate process and has no documented external invocation path for the host-owned `ctx.llm` facade; a Hermes plugin/tool broker using `ctx.llm` is the proposed replacement and is not implemented. Do not remove the proxy until the broker and fallback are verified.
+## Native Hermes plugin path
+
+The repository includes a separate thin plugin at `plugins/hermes_broker` (manifest name `jobquest-broker`). It is not a JobQuest-owned LLM broker or subsystem. It registers one strictly validated tool, `jobquest_run`, and auxiliary tasks `jobquest_l2` and `jobquest_evaluation`. The handler validates the tool schema, builds the existing PostgreSQL `PipelineDependencies`, supplies L2/evaluation/correction handlers that call the host-owned `ctx.llm.complete_structured(...)` with those task names, and invokes the existing `scripts.jobquest_run` dependency builder and `scripts.pipeline.run_pipeline`. Advisory locking, transaction ownership, commit/rollback, ledger and checkpoint semantics remain in the existing runner/pipeline. The plugin exposes no database, Sheets or Gmail operation and does not select providers, models, fallback routes, retries or proxy lifecycle.
+
+The operator supplies the database connection (`JOBQUEST_DATABASE_URL` or discrete `JOBQUEST_DB_*` settings) and the existing candidate/preferences/manifest paths. The plugin defaults to `config/local/candidate.yaml`, `config/local/preferences.yaml` and `references/manifest.yaml`. For an installed copy outside the repository checkout, set `JOBQUEST_PLUGIN_ROOT` to the JobQuest repository root; without it the plugin fails closed with a clear root-resolution error. Do not request provider/model/task overrides from the plugin.
+
+This path is implemented and isolated-tested only. It was verified with an isolated `HERMES_HOME`, a fake `ctx.llm`, disposable migrated PostgreSQL databases, and an installed-copy location outside the checkout with `JOBQUEST_PLUGIN_ROOT` set. It is not installed, enabled, trusted or activated in the active Hermes environment, and no live model, provider/fallback, operational discovery, Sheets write or Gmail send was performed. The direct runner's built-in proxy remains the interim bridge; do not remove it until the native path and any fallback are separately verified.
+
+The no-URL identity fix is in `scripts/opportunity_repository.py::resolve_raw_listing`: the identity-review INSERT now has five parameters for five placeholders. URL-present linking and source behavior is unchanged. `tests/test_postgres_identity_no_url.py` covers URL-present linking/repeats and URL-absent ambiguity/repeats on PostgreSQL, including duplicate open-review behavior and no speculative merge.
+
 
 ## Lifecycle and cleanup
 
@@ -472,6 +481,17 @@ discovery/Sheets service calls in the runner. It uses fake
 repositories/connections, fake reporting adapters, and offline handlers. It
 does not connect to PostgreSQL or make live calls.
 
+`tests/test_hermes_broker_plugin.py` covers plugin registration, the strict tool
+schema, unknown-field rejection, delegation to the existing runner, task/tool
+registration, L2/evaluation/correction handler schemas, provider-error
+propagation, and schema-failure handling with a fake `ctx.llm`.
+`tests/test_hermes_broker_integration.py` covers normal completion, invalid L2
+correction, deferred/resume, provider-error persistence/lock release, and
+ledger/checkpoint rows on a disposable migrated PostgreSQL database.
+`tests/test_postgres_identity_no_url.py` covers URL-present and URL-absent
+identity resolution, repeat ingest keys, duplicate open reviews and no
+speculative merge.
+
 `tests/test_research_verification_adapters_offline.py` covers research and URL
 adapter normalization, missing/malformed/uncorrelated evidence, bounded retry
 of transient failures without retrying malformed results, mandatory
@@ -479,7 +499,7 @@ blocking, optional omission/recovery, and runner adapter spec resolution.
 
 ## Limitations
 
-- The runner is offline-tested; the dedicated `jobquest` database/role are provisioned and TCP connectivity is verified, but no live JobQuest run via this runner, repository/ledger write, or live Sheets/Gmail call has been executed. PostgreSQL migrations `0001`–`0004` were applied and schema-verified on a disposable integration database; the operational database remains at its separately approved version. Live pipeline/repository/ledger runtime remains unverified. Historical base-schema Sheets execution is documented separately; it did not use this runner. Research/verification adapters are offline-tested with injected sources; the runner does not perform live fetches by itself. A real Hermes-authenticated proxy invocation with `upstage/solar-mini-4-5:free`,
+- The runner and native plugin are offline/isolated-tested; the dedicated `jobquest` database/role are provisioned and TCP connectivity is verified, but no live JobQuest run via either path, repository/ledger write, or live Sheets/Gmail call has been executed. PostgreSQL migrations `0001`–`0004` were applied and schema-verified on a disposable integration database; the operational database remains at its separately approved version. Live pipeline/repository/ledger runtime remains unverified. The native plugin is not installed/enabled in the active Hermes environment and has no live provider/fallback verification. Historical base-schema Sheets execution is documented separately; it did not use this runner. Research/verification adapters are offline-tested with injected sources; the runner does not perform live fetches by itself. A real Hermes-authenticated proxy invocation with `upstage/solar-mini-4-5:free`,
 a real L2/evaluation handler check, and a runner proxy-lifecycle check were
 verified outside pytest, but the complete real-model pipeline was not run.
 - The handler safeguards described above are implemented and offline-tested:

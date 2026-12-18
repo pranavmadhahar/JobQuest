@@ -2,7 +2,7 @@ schema_version: 1
 references:
 - id: SKILL
   path: .agents/skills/jobquest/SKILL.md
-  hash: 0159e15fa3636800d8b11efb28037ffb383bd758bb1d0a086274a1367de8c124
+  hash: f85a7902f42115e099574503d50812758df1a53f9c989588eb8b7b8824cbb527
   stages:
   - l1
   - l2
@@ -36,7 +36,7 @@ references:
   mandatory: true
 - id: discovery-workflow
   path: .agents/skills/jobquest/references/discovery-workflow.md
-  hash: 66927ee75cc28ae97fc3b8b85133a281eba0aa0b0cea4731140af3f088240618
+  hash: 6892afaead76b5c9c5d69bb3e1e9197472f41713e901987811b74b0c77ca43bd
   stages:
   - l1
   - l2
@@ -55,7 +55,7 @@ references:
   mandatory: true
 - id: configuration
   path: .agents/skills/jobquest/references/configuration.md
-  hash: f4f6733bf713676d7437db30bdacfb112a748bdecaa31013d8d33b036396120a
+  hash: 363107b58196b9a6a268085718711ff2f5db013d581ec68f5492ae39dadd73d4
   stages:
   - l1
   - l2
