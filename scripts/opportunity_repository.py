@@ -1061,10 +1061,7 @@ class PostgresOpportunityRepository:
                     review_id,
                     raw_listing_id,
                     candidates[0] if candidates else None,
-                    "ambiguous_match",
-                    "open",
                     self._json({"candidate_ids": list(candidates)}),
-                    "{}",
                     raw.get("first_seen_at"),
                 ),
             )

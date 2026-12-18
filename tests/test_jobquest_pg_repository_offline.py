@@ -186,11 +186,11 @@ class FakeCursor:
                     "review_id": params[0],
                     "raw_listing_id": params[1],
                     "candidate_opportunity_id": params[2],
-                    "reason": params[3],
-                    "status": params[4],
-                    "evidence": params[5],
-                    "resolution_evidence": params[6],
-                    "created_at": params[7],
+                    "reason": "ambiguous_match",
+                    "status": "open",
+                    "evidence": params[3],
+                    "resolution_evidence": "{}",
+                    "created_at": params[4],
                     "resolved_at": None,
                 }
             )
