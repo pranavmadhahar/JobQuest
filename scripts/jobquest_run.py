@@ -48,17 +48,6 @@ try:
         release_run_lock,
         rollback,
     )
-    from .llm_adapters import (
-        HermesProxyHandlerContext,
-        build_hermes_proxy_evaluation_handler,
-        build_hermes_proxy_l2_handler,
-    )
-    from .llm_hermes import (
-        HermesProxyConfig,
-        HermesProxyError,
-        load_hermes_proxy_config,
-        managed_hermes_proxy,
-    )
     from .opportunity_repository import (
         JsonOpportunityRepository,
         PostgresOpportunityRepository,
@@ -86,17 +75,6 @@ except ImportError:  # direct script execution: python scripts/jobquest_run.py
         load_database_settings,
         release_run_lock,
         rollback,
-    )
-    from scripts.llm_adapters import (
-        HermesProxyHandlerContext,
-        build_hermes_proxy_evaluation_handler,
-        build_hermes_proxy_l2_handler,
-    )
-    from scripts.llm_hermes import (
-        HermesProxyConfig,
-        HermesProxyError,
-        load_hermes_proxy_config,
-        managed_hermes_proxy,
     )
     from scripts.opportunity_repository import (
         JsonOpportunityRepository,
@@ -775,6 +753,20 @@ def build_dependencies(
         raise
 
 
+def load_hermes_proxy_config():
+    """Load proxy settings lazily so importing the runner stays light."""
+    from scripts.llm_hermes import load_hermes_proxy_config as _load
+
+    return _load()
+
+
+def managed_hermes_proxy(base_url: str):
+    """Manage the local proxy lazily so importing the runner stays light."""
+    from scripts.llm_hermes import managed_hermes_proxy as _managed
+
+    return _managed(base_url)
+
+
 def _header_variant(
     service,
     spreadsheet_id: str,
@@ -1273,6 +1265,7 @@ def run_request(
     connection: Any | None = None,
     l2_handler: LLMHandler | None = None,
     evaluation_handler: LLMHandler | None = None,
+    l2_correction_handler: LLMHandler | None = None,
     sheets_writer: Any | None = None,
     run_history_writer: Any | None = None,
     gmail_state_path: str | Path | None = None,
@@ -1297,6 +1290,7 @@ def run_request(
             connection=connection,
             l2_handler=l2_handler,
             evaluation_handler=evaluation_handler,
+            l2_correction_handler=l2_correction_handler,
             sheets_writer=sheets_writer,
             run_history_writer=run_history_writer,
             gmail_state_path=gmail_state_path,
@@ -1309,6 +1303,8 @@ def run_request(
         )
     except RunnerCleanupError as exc:
         original = exc.original
+        from scripts.llm_hermes import HermesProxyError
+
         if isinstance(original, RunnerError):
             message = f"{original}; Hermes proxy cleanup failed: {exc.cleanup}"
             code = original.code
@@ -1347,6 +1343,7 @@ def _run_request_body(
     connection: Any | None = None,
     l2_handler: LLMHandler | None = None,
     evaluation_handler: LLMHandler | None = None,
+    l2_correction_handler: LLMHandler | None = None,
     sheets_writer: Any | None = None,
     run_history_writer: Any | None = None,
     gmail_state_path: str | Path | None = None,
@@ -1361,6 +1358,18 @@ def _run_request_body(
 
     Returns the JSON-serializable output and the documented process exit code.
     """
+
+    # Proxy imports are intentionally local: importing the runner must not load
+    # proxy lifecycle code, so the native plugin can use the runner without
+    # retaining a JobQuest-owned proxy/provider path.
+    from scripts.llm_adapters import (
+        build_hermes_proxy_evaluation_handler,
+        build_hermes_proxy_l2_handler,
+    )
+    from scripts.llm_hermes import (
+        HermesProxyConfig,
+        HermesProxyError,
+    )
 
     runner = pipeline_runner or run_pipeline
     request_id: str | None = None
@@ -1407,6 +1416,11 @@ def _run_request_body(
                 owns_connection = True
 
         active_dependencies = replace(active_dependencies, gmail_dry_run=gmail_dry_run)
+        if l2_correction_handler is not None:
+            active_dependencies = replace(
+                active_dependencies,
+                l2_correction_handler=l2_correction_handler,
+            )
 
         evidence_updates: dict[str, Any] = {}
         if "research" in request:
@@ -1674,7 +1688,11 @@ def _run_request_body(
         )
     finally:
         if run_lock_held and active_connection is not None:
-            release_run_lock(active_connection, normalized["run_id"])
+            # The runner may own and close the connection first. A closed
+            # connection already released its advisory lock; releasing again
+            # must not mask the original runner outcome.
+            if not getattr(active_connection, "closed", False):
+                release_run_lock(active_connection, normalized["run_id"])
         if proxy_context is not None:
             original = pipeline_error
             try:
@@ -1682,11 +1700,12 @@ def _run_request_body(
             except BaseException as exc:
                 raise RunnerCleanupError(original, exc, request_id) from exc
         if owns_connection and active_connection is not None:
-            try:
-                if not connection_committed:
-                    rollback(active_connection)
-            finally:
-                close(active_connection)
+            if not getattr(active_connection, "closed", False):
+                try:
+                    if not connection_committed:
+                        rollback(active_connection)
+                finally:
+                    close(active_connection)
 
 
 def _read_request_text(path: str | None) -> str:
