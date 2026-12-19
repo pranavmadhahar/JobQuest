@@ -1,7 +1,7 @@
-"""Disposable PostgreSQL integration tests for migrations 0001-0004.
+"""Disposable PostgreSQL integration tests for migrations 0001-0005.
 
 These tests are skipped unless JOBQUEST_IT_DATABASE_URL points at a disposable
-database with migrations 0001-0004 applied. They never create, drop, or repair
+database with migrations 0001-0005 applied. They never create, drop, or repair
 the operational database. Prepare a disposable database and run:
 
     createdb jobquest_it_stage3
@@ -109,11 +109,11 @@ def _run(
     )
 
 
-def test_schema_and_migration_0004() -> None:
+def test_schema_and_migration_0005() -> None:
     from scripts.jobquest_db import assert_schema_version
 
     with _connect() as conn:
-        assert assert_schema_version(conn) == "0004"
+        assert assert_schema_version(conn) == "0005"
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT to_regclass('public.llm_calls') IS NOT NULL"

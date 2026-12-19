@@ -131,13 +131,25 @@ def test_check_on_missing_schema_migrations_does_not_create() -> None:
     assert connection.created_schema_migrations == 0
 
 
-def test_fresh_install_applies_0001_to_0004() -> None:
+def test_fresh_install_applies_0001_to_0005() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
 
     assert apply(connection, migrations) == 0
-    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
-    assert set(connection.applied) == {"0001", "0002", "0003", "0004"}
+    assert connection.executed_migrations == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
+    assert set(connection.applied) == {
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    }
     assert connection.applied["0002"]["checksum"] == checksum(
         MIGRATIONS / "0002_linked_opportunity_fk.sql"
     )
@@ -155,8 +167,20 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
     assert connection.executed_migrations == ["0001"]
 
     assert apply(connection, migrations) == 0
-    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
-    assert set(connection.applied) == {"0001", "0002", "0003", "0004"}
+    assert connection.executed_migrations == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
+    assert set(connection.applied) == {
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    }
 
 
 def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
@@ -176,7 +200,13 @@ def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
 
     assert check(connection, migrations) == 0
     assert apply(connection, migrations) == 0
-    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
+    assert connection.executed_migrations == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
 
 
 def test_0002_is_forward_only_and_has_no_down_file() -> None:
@@ -269,6 +299,33 @@ def test_0004_records_attempts_and_deferred_retry_state() -> None:
     assert "drop table" not in sql
 
 
+def test_0005_adds_complete_assessment_foundation() -> None:
+    sql = (MIGRATIONS / "0005_complete_assessment_work_items_and_results.sql").read_text(
+        encoding="utf-8"
+    ).lower()
+
+    for required in (
+        "assessment_work_items",
+        "assessment_results",
+        "run_protections",
+        "run_reconciliations",
+        "preserved_count",
+        "newly_assessed_count",
+        "supersedes_id",
+        "is_current",
+        "missing_information",
+        "evidence",
+        "completed_at",
+        "assessment_results_current_scope_uidx",
+        "assessment_results_ensure_same_scope_supersession",
+    ):
+        assert required in sql
+    assert "drop table" not in sql
+    assert "truncate" not in sql
+    assert "insert into assessment_results" not in sql
+    assert "update assessment_results" not in sql
+
+
 def test_dry_run_does_not_execute_0002() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
@@ -314,7 +371,13 @@ def test_apply_fails_closed_on_changed_applied_checksum() -> None:
     try:
         changed = [(version, tampered)] + migrations[1:]
         assert apply(connection, changed) == 2
-        assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
+        assert connection.executed_migrations == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
     finally:
         tampered.unlink(missing_ok=True)
 
@@ -326,7 +389,13 @@ def test_apply_fails_closed_on_extra_applied_version() -> None:
 
     reduced = migrations[1:]
     assert apply(connection, reduced) == 2
-    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
+    assert connection.executed_migrations == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
 
 
 def test_downgrade_requires_confirmation() -> None:

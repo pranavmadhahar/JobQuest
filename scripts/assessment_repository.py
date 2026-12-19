@@ -25,6 +25,12 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from .evaluation import EvaluationRecord
 from .screening import L1Result, L2Result, ScreeningDecision
+from .assessment_work_items import (
+    AssessmentResult,
+    AssessmentWorkItem,
+    RunProtection,
+    RunReconciliation,
+)
 
 
 class AssessmentRepositoryError(RuntimeError):
@@ -106,6 +112,33 @@ class AssessmentRepository(Protocol):
         candidate_id: str,
         policy_id: str,
     ) -> EvaluationRecord | None: ...
+    def record_work_item(
+        self, item: AssessmentWorkItem
+    ) -> AssessmentWorkItem: ...
+    def get_work_item(
+        self, run_id: str, opportunity_id: str, stage: str
+    ) -> AssessmentWorkItem | None: ...
+    def list_work_items(self, run_id: str) -> list[AssessmentWorkItem]: ...
+    def record_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult: ...
+    def current_assessment_result(
+        self,
+        opportunity_id: str,
+        candidate_id: str,
+        policy_id: str,
+    ) -> AssessmentResult | None: ...
+    def list_assessment_results(
+        self, opportunity_id: str
+    ) -> list[AssessmentResult]: ...
+    def protect_assessment(
+        self, protection: RunProtection
+    ) -> RunProtection: ...
+    def list_protections(self, run_id: str) -> list[RunProtection]: ...
+    def record_reconciliation(
+        self, reconciliation: RunReconciliation
+    ) -> RunReconciliation: ...
+    def get_reconciliation(self, run_id: str) -> RunReconciliation | None: ...
     def save(self) -> None: ...
 
 
@@ -117,12 +150,24 @@ class InMemoryAssessmentRepository:
         self.l2_results: list[L2Result] = []
         self.decisions: list[ScreeningDecision] = []
         self.evaluations: list[EvaluationRecord] = []
+        self.work_items: dict[tuple[str, str, str], AssessmentWorkItem] = {}
+        self.assessment_results: list[AssessmentResult] = []
+        self.protections: dict[tuple[str, str], RunProtection] = {}
+        self.reconciliations: dict[str, RunReconciliation] = {}
         self._next_id = 1
 
     def _assign(self, item: Any) -> Any:
         item.id = self._next_id
         self._next_id += 1
         return item
+
+    def _assign_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult:
+        if result.assessment_id is None:
+            result.assessment_id = self._next_id
+            self._next_id += 1
+        return result
 
     def _replace_current(
         self,
@@ -260,6 +305,106 @@ class InMemoryAssessmentRepository:
                 return item
         return None
 
+    def record_work_item(
+        self, item: AssessmentWorkItem
+    ) -> AssessmentWorkItem:
+        self.work_items[(item.run_id, item.opportunity_id, item.stage)] = item
+        return item
+
+    def get_work_item(
+        self, run_id: str, opportunity_id: str, stage: str
+    ) -> AssessmentWorkItem | None:
+        return self.work_items.get((run_id, opportunity_id, stage))
+
+    def list_work_items(self, run_id: str) -> list[AssessmentWorkItem]:
+        return sorted(
+            (
+                item
+                for item in self.work_items.values()
+                if item.run_id == run_id
+            ),
+            key=lambda item: (item.opportunity_id, item.stage),
+        )
+
+    def record_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult:
+        self._assign_assessment_result(result)
+        if result.is_current:
+            current = self.current_assessment_result(
+                result.opportunity_id,
+                result.candidate_id,
+                result.policy_id,
+            )
+            if (
+                current is not None
+                and current.assessment_id != result.assessment_id
+            ):
+                current.is_current = False
+                result.supersedes_id = current.assessment_id
+        self.assessment_results.append(result)
+        return result
+
+    def current_assessment_result(
+        self,
+        opportunity_id: str,
+        candidate_id: str,
+        policy_id: str,
+    ) -> AssessmentResult | None:
+        for result in reversed(self.assessment_results):
+            if (
+                result.opportunity_id == opportunity_id
+                and result.candidate_id == candidate_id
+                and result.policy_id == policy_id
+                and result.is_current
+            ):
+                return result
+        return None
+
+    def list_assessment_results(
+        self, opportunity_id: str
+    ) -> list[AssessmentResult]:
+        return sorted(
+            (
+                result
+                for result in self.assessment_results
+                if result.opportunity_id == opportunity_id
+            ),
+            key=lambda result: (
+                result.assessment_id or 0,
+                result.created_at,
+            ),
+        )
+
+    def protect_assessment(
+        self, protection: RunProtection
+    ) -> RunProtection:
+        self.protections[
+            (protection.run_id, protection.opportunity_id)
+        ] = protection
+        return protection
+
+    def list_protections(self, run_id: str) -> list[RunProtection]:
+        return sorted(
+            (
+                protection
+                for protection in self.protections.values()
+                if protection.run_id == run_id
+            ),
+            key=lambda protection: protection.opportunity_id,
+        )
+
+    def record_reconciliation(
+        self, reconciliation: RunReconciliation
+    ) -> RunReconciliation:
+        self.reconciliations[reconciliation.run_id] = reconciliation
+        return reconciliation
+
+    def get_reconciliation(
+        self, run_id: str
+    ) -> RunReconciliation | None:
+        return self.reconciliations.get(run_id)
+
     def save(self) -> None:
         return None
 
@@ -274,6 +419,10 @@ class JsonAssessmentRepository:
         self.l2_results: list[L2Result] = []
         self.decisions: list[ScreeningDecision] = []
         self.evaluations: list[EvaluationRecord] = []
+        self.work_items: dict[tuple[str, str, str], AssessmentWorkItem] = {}
+        self.assessment_results: list[AssessmentResult] = []
+        self.protections: dict[tuple[str, str], RunProtection] = {}
+        self.reconciliations: dict[str, RunReconciliation] = {}
         self._next_id = 1
         self._load()
 
@@ -304,18 +453,58 @@ class JsonAssessmentRepository:
             EvaluationRecord(**dict(item))
             for item in raw.get("evaluations", [])
         ]
-        ids = [int(item.id) for item in (
-            *self.l1_results,
-            *self.l2_results,
-            *self.decisions,
-            *self.evaluations,
-        ) if isinstance(item.id, int)]
+        self.work_items = {
+            (
+                str(item["run_id"]),
+                str(item["opportunity_id"]),
+                str(item["stage"]),
+            ): AssessmentWorkItem.from_dict(item)
+            for item in raw.get("work_items", [])
+        }
+        self.assessment_results = [
+            AssessmentResult.from_dict(item)
+            for item in raw.get("assessment_results", [])
+        ]
+        self.protections = {
+            (
+                str(item["run_id"]),
+                str(item["opportunity_id"]),
+            ): RunProtection.from_dict(item)
+            for item in raw.get("protections", [])
+        }
+        self.reconciliations = {
+            str(item["run_id"]): RunReconciliation.from_dict(item)
+            for item in raw.get("reconciliations", [])
+        }
+        ids = [
+            int(item.id)
+            for item in (
+                *self.l1_results,
+                *self.l2_results,
+                *self.decisions,
+                *self.evaluations,
+            )
+            if isinstance(item.id, int)
+        ]
+        ids.extend(
+            int(item.assessment_id)
+            for item in self.assessment_results
+            if isinstance(item.assessment_id, int)
+        )
         self._next_id = max([*ids, 0]) + 1
 
     def _assign(self, item: Any) -> Any:
         item.id = self._next_id
         self._next_id += 1
         return item
+
+    def _assign_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult:
+        if result.assessment_id is None:
+            result.assessment_id = self._next_id
+            self._next_id += 1
+        return result
 
     def _replace_current(
         self,
@@ -456,12 +645,128 @@ class JsonAssessmentRepository:
                 return item
         return None
 
+    def record_work_item(
+        self, item: AssessmentWorkItem
+    ) -> AssessmentWorkItem:
+        self.work_items[(item.run_id, item.opportunity_id, item.stage)] = item
+        self.save()
+        return item
+
+    def get_work_item(
+        self, run_id: str, opportunity_id: str, stage: str
+    ) -> AssessmentWorkItem | None:
+        return self.work_items.get((run_id, opportunity_id, stage))
+
+    def list_work_items(self, run_id: str) -> list[AssessmentWorkItem]:
+        return sorted(
+            (
+                item
+                for item in self.work_items.values()
+                if item.run_id == run_id
+            ),
+            key=lambda item: (item.opportunity_id, item.stage),
+        )
+
+    def record_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult:
+        self._assign_assessment_result(result)
+        if result.is_current:
+            current = self.current_assessment_result(
+                result.opportunity_id,
+                result.candidate_id,
+                result.policy_id,
+            )
+            if (
+                current is not None
+                and current.assessment_id != result.assessment_id
+            ):
+                current.is_current = False
+                result.supersedes_id = current.assessment_id
+        self.assessment_results.append(result)
+        self.save()
+        return result
+
+    def current_assessment_result(
+        self,
+        opportunity_id: str,
+        candidate_id: str,
+        policy_id: str,
+    ) -> AssessmentResult | None:
+        for result in reversed(self.assessment_results):
+            if (
+                result.opportunity_id == opportunity_id
+                and result.candidate_id == candidate_id
+                and result.policy_id == policy_id
+                and result.is_current
+            ):
+                return result
+        return None
+
+    def list_assessment_results(
+        self, opportunity_id: str
+    ) -> list[AssessmentResult]:
+        return sorted(
+            (
+                result
+                for result in self.assessment_results
+                if result.opportunity_id == opportunity_id
+            ),
+            key=lambda result: (
+                result.assessment_id or 0,
+                result.created_at,
+            ),
+        )
+
+    def protect_assessment(
+        self, protection: RunProtection
+    ) -> RunProtection:
+        self.protections[
+            (protection.run_id, protection.opportunity_id)
+        ] = protection
+        self.save()
+        return protection
+
+    def list_protections(self, run_id: str) -> list[RunProtection]:
+        return sorted(
+            (
+                protection
+                for protection in self.protections.values()
+                if protection.run_id == run_id
+            ),
+            key=lambda protection: protection.opportunity_id,
+        )
+
+    def record_reconciliation(
+        self, reconciliation: RunReconciliation
+    ) -> RunReconciliation:
+        self.reconciliations[reconciliation.run_id] = reconciliation
+        self.save()
+        return reconciliation
+
+    def get_reconciliation(
+        self, run_id: str
+    ) -> RunReconciliation | None:
+        return self.reconciliations.get(run_id)
+
     def save(self) -> None:
         payload = {
             "l1_results": [item.to_dict() for item in self.l1_results],
             "l2_results": [item.to_dict() for item in self.l2_results],
             "decisions": [item.to_dict() for item in self.decisions],
             "evaluations": [item.to_dict() for item in self.evaluations],
+            "work_items": [
+                item.to_dict() for item in self.work_items.values()
+            ],
+            "assessment_results": [
+                item.to_dict() for item in self.assessment_results
+            ],
+            "protections": [
+                item.to_dict() for item in self.protections.values()
+            ],
+            "reconciliations": [
+                item.to_dict() for item in self.reconciliations.values()
+            ],
         }
         temp_fd, temp_name = tempfile.mkstemp(
             prefix=f".{self.path.name}.", dir=self.path.parent
@@ -537,6 +842,86 @@ class PostgresAssessmentRepository:
             close = getattr(cursor, "close", None)
             if callable(close):
                 close()
+
+    def _fetch_one(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> dict[str, Any] | None:
+        connection = self._require_connection()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(sql, params)
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return dict(
+                zip(
+                    [column.name for column in cursor.description],
+                    row,
+                )
+            )
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+
+    def _returning_row(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> dict[str, Any] | None:
+        connection = self._require_connection()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(sql, params)
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return dict(
+                zip(
+                    [column.name for column in cursor.description],
+                    row,
+                )
+            )
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+
+    @staticmethod
+    def _json_value(value: Any) -> Any:
+        if isinstance(value, str):
+            return json.loads(value)
+        return value
+
+    @staticmethod
+    def _timestamp_text(value: Any) -> str:
+        if value is None:
+            return ""
+        if hasattr(value, "isoformat"):
+            return value.isoformat()
+        return str(value)
+
+    def _assessment_result_from_row(
+        self, row: Mapping[str, Any]
+    ) -> AssessmentResult:
+        return AssessmentResult(
+            assessment_id=int(row["assessment_id"]),
+            opportunity_id=str(row["opportunity_id"]),
+            candidate_id=str(row["candidate_id"]),
+            policy_id=str(row["policy_id"]),
+            assessment_status=str(row["assessment_status"]),
+            assessment_outcome=row.get("assessment_outcome"),
+            missing_information=list(
+                self._json_value(row.get("missing_information")) or []
+            ),
+            evidence=dict(self._json_value(row.get("evidence")) or {}),
+            assessed_at=self._timestamp_text(row.get("assessed_at")),
+            supersedes_id=(
+                int(row["supersedes_id"])
+                if row.get("supersedes_id") is not None
+                else None
+            ),
+            is_current=bool(row["is_current"]),
+            created_at=self._timestamp_text(row.get("created_at")),
+        )
 
     def _replace_scope(
         self,
@@ -864,6 +1249,342 @@ class PostgresAssessmentRepository:
                 for column, value in zip(cursor.description, row)
             }
         return _model_row(EvaluationRecord, row, "evaluation_id")
+
+    def record_work_item(
+        self, item: AssessmentWorkItem
+    ) -> AssessmentWorkItem:
+        row = self._returning_row(
+            """
+            INSERT INTO assessment_work_items (
+                run_id, opportunity_id, stage, status, attempt_count,
+                last_error, blocked_reason, updated_at, completed_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, now(), %s)
+            ON CONFLICT (run_id, opportunity_id, stage) DO UPDATE SET
+                status = EXCLUDED.status,
+                attempt_count = EXCLUDED.attempt_count,
+                last_error = EXCLUDED.last_error,
+                blocked_reason = EXCLUDED.blocked_reason,
+                updated_at = now(),
+                completed_at = CASE
+                    WHEN EXCLUDED.status = 'ASSESSED'
+                        THEN EXCLUDED.completed_at
+                    ELSE NULL
+                END
+            RETURNING updated_at, completed_at
+            """,
+            (
+                item.run_id,
+                item.opportunity_id,
+                item.stage,
+                item.status,
+                item.attempt_count,
+                item.last_error or None,
+                item.blocked_reason or None,
+                item.completed_at,
+            ),
+        )
+        if row is None:
+            raise AssessmentRepositoryError(
+                "assessment work item upsert returned no row"
+            )
+        item.updated_at = self._timestamp_text(row["updated_at"])
+        if item.status == "ASSESSED":
+            item.completed_at = self._timestamp_text(row["completed_at"])
+        return item
+
+    def get_work_item(
+        self, run_id: str, opportunity_id: str, stage: str
+    ) -> AssessmentWorkItem | None:
+        row = self._fetch_one(
+            "SELECT * FROM assessment_work_items "
+            "WHERE run_id = %s AND opportunity_id = %s AND stage = %s",
+            (run_id, opportunity_id, stage),
+        )
+        return self._work_item_from_row(row) if row else None
+
+    def list_work_items(self, run_id: str) -> list[AssessmentWorkItem]:
+        with self._require_connection().cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM assessment_work_items "
+                "WHERE run_id = %s ORDER BY opportunity_id, stage",
+                (run_id,),
+            )
+            rows = cursor.fetchall()
+        return [
+            self._work_item_from_row(
+                {
+                    (getattr(column, "name", None) or column[0]): value
+                    for column, value in zip(cursor.description, row)
+                }
+            )
+            for row in rows
+        ]
+
+    @staticmethod
+    def _optional_timestamp_text(value: Any) -> str | None:
+        if value is None:
+            return None
+        if hasattr(value, "isoformat"):
+            return value.isoformat()
+        return str(value)
+
+    @staticmethod
+    def _work_item_from_row(row: Mapping[str, Any]) -> AssessmentWorkItem:
+        return AssessmentWorkItem(
+            run_id=str(row["run_id"]),
+            opportunity_id=str(row["opportunity_id"]),
+            stage=str(row["stage"]),
+            status=str(row["status"]),
+            attempt_count=int(row["attempt_count"]),
+            last_error=str(row.get("last_error") or ""),
+            blocked_reason=str(row.get("blocked_reason") or ""),
+            updated_at=(
+                row["updated_at"].isoformat()
+                if hasattr(row["updated_at"], "isoformat")
+                else str(row.get("updated_at") or "")
+            ),
+            completed_at=PostgresAssessmentRepository._optional_timestamp_text(
+                row.get("completed_at")
+            ),
+        )
+
+    def record_assessment_result(
+        self, result: AssessmentResult
+    ) -> AssessmentResult:
+        current = self.current_assessment_result(
+            result.opportunity_id,
+            result.candidate_id,
+            result.policy_id,
+        )
+        supersedes_id = result.supersedes_id
+        if (
+            result.is_current
+            and current is not None
+            and current.assessment_id != result.assessment_id
+        ):
+            supersedes_id = current.assessment_id
+
+        is_current = bool(result.is_current and supersedes_id is None)
+        new_id = self._returning(
+            """
+            INSERT INTO assessment_results (
+                opportunity_id, candidate_id, policy_id,
+                assessment_status, assessment_outcome,
+                missing_information, evidence, assessed_at,
+                supersedes_id, is_current
+            )
+            VALUES (
+                %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s
+            )
+            RETURNING assessment_id
+            """,
+            (
+                result.opportunity_id,
+                result.candidate_id,
+                result.policy_id,
+                result.assessment_status,
+                result.assessment_outcome,
+                _json(result.missing_information),
+                _json(result.evidence),
+                result.assessed_at or None,
+                supersedes_id,
+                is_current,
+            ),
+        )
+        result.assessment_id = new_id
+        if result.is_current and supersedes_id is not None:
+            self._execute(
+                "UPDATE assessment_results SET is_current = false "
+                "WHERE assessment_id = %s",
+                (supersedes_id,),
+            )
+            self._execute(
+                "UPDATE assessment_results SET is_current = true "
+                "WHERE assessment_id = %s",
+                (new_id,),
+            )
+        return result
+
+    def current_assessment_result(
+        self,
+        opportunity_id: str,
+        candidate_id: str,
+        policy_id: str,
+    ) -> AssessmentResult | None:
+        row = self._fetch_one(
+            "SELECT * FROM assessment_results "
+            "WHERE opportunity_id = %s AND candidate_id = %s "
+            "AND policy_id = %s AND is_current "
+            "ORDER BY assessment_id DESC LIMIT 1",
+            (opportunity_id, candidate_id, policy_id),
+        )
+        return self._assessment_result_from_row(row) if row else None
+
+    def list_assessment_results(
+        self, opportunity_id: str
+    ) -> list[AssessmentResult]:
+        with self._require_connection().cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM assessment_results "
+                "WHERE opportunity_id = %s "
+                "ORDER BY assessment_id DESC",
+                (opportunity_id,),
+            )
+            rows = cursor.fetchall()
+        return [
+            self._assessment_result_from_row(
+                {
+                    (getattr(column, "name", None) or column[0]): value
+                    for column, value in zip(cursor.description, row)
+                }
+            )
+            for row in rows
+        ]
+
+    def protect_assessment(
+        self, protection: RunProtection
+    ) -> RunProtection:
+        row = self._returning_row(
+            """
+            INSERT INTO run_protections (
+                run_id, opportunity_id, assessment_id, reason, created_at
+            )
+            VALUES (%s, %s, %s, %s, now())
+            ON CONFLICT (run_id, opportunity_id) DO UPDATE SET
+                assessment_id = EXCLUDED.assessment_id,
+                reason = EXCLUDED.reason,
+                created_at = now()
+            RETURNING created_at
+            """,
+            (
+                protection.run_id,
+                protection.opportunity_id,
+                protection.assessment_id,
+                protection.reason,
+            ),
+        )
+        if row is None:
+            raise AssessmentRepositoryError(
+                "assessment protection upsert returned no row"
+            )
+        protection.created_at = self._timestamp_text(row["created_at"])
+        return protection
+
+    def list_protections(self, run_id: str) -> list[RunProtection]:
+        with self._require_connection().cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM run_protections "
+                "WHERE run_id = %s ORDER BY opportunity_id",
+                (run_id,),
+            )
+            rows = cursor.fetchall()
+            columns = [
+                getattr(column, "name", None) or column[0]
+                for column in cursor.description
+            ]
+        return [
+            RunProtection(
+                run_id=str(row[columns.index("run_id")]),
+                opportunity_id=str(row[columns.index("opportunity_id")]),
+                assessment_id=(
+                    int(row[columns.index("assessment_id")])
+                    if row[columns.index("assessment_id")] is not None
+                    else None
+                ),
+                reason=str(row[columns.index("reason")]),
+                created_at=self._timestamp_text(
+                    row[columns.index("created_at")]
+                ),
+            )
+            for row in rows
+        ]
+
+    def record_reconciliation(
+        self, reconciliation: RunReconciliation
+    ) -> RunReconciliation:
+        row = self._returning_row(
+            """
+            INSERT INTO run_reconciliations (
+                run_id, declared_unique_count, preserved_count,
+                newly_assessed_count, terminal_assessed_count,
+                pending_count, failed_count, blocked_count,
+                unresolved_identity_count, duplicate_nonjob_invalid_count,
+                detailed_final_count, status, metrics, updated_at
+            )
+            VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s::jsonb, now()
+            )
+            ON CONFLICT (run_id) DO UPDATE SET
+                declared_unique_count = EXCLUDED.declared_unique_count,
+                preserved_count = EXCLUDED.preserved_count,
+                newly_assessed_count = EXCLUDED.newly_assessed_count,
+                terminal_assessed_count = EXCLUDED.terminal_assessed_count,
+                pending_count = EXCLUDED.pending_count,
+                failed_count = EXCLUDED.failed_count,
+                blocked_count = EXCLUDED.blocked_count,
+                unresolved_identity_count = EXCLUDED.unresolved_identity_count,
+                duplicate_nonjob_invalid_count =
+                    EXCLUDED.duplicate_nonjob_invalid_count,
+                detailed_final_count = EXCLUDED.detailed_final_count,
+                status = EXCLUDED.status,
+                metrics = EXCLUDED.metrics,
+                updated_at = now()
+            RETURNING updated_at
+            """,
+            (
+                reconciliation.run_id,
+                reconciliation.declared_unique_count,
+                reconciliation.preserved_count,
+                reconciliation.newly_assessed_count,
+                reconciliation.terminal_assessed_count,
+                reconciliation.pending_count,
+                reconciliation.failed_count,
+                reconciliation.blocked_count,
+                reconciliation.unresolved_identity_count,
+                reconciliation.duplicate_nonjob_invalid_count,
+                reconciliation.detailed_final_count,
+                reconciliation.status,
+                _json(reconciliation.metrics),
+            ),
+        )
+        if row is None:
+            raise AssessmentRepositoryError(
+                "reconciliation upsert returned no row"
+            )
+        reconciliation.updated_at = self._timestamp_text(row["updated_at"])
+        return reconciliation
+
+    def get_reconciliation(
+        self, run_id: str
+    ) -> RunReconciliation | None:
+        row = self._fetch_one(
+            "SELECT * FROM run_reconciliations WHERE run_id = %s",
+            (run_id,),
+        )
+        if row is None:
+            return None
+        return RunReconciliation(
+            run_id=str(row["run_id"]),
+            declared_unique_count=int(row["declared_unique_count"]),
+            preserved_count=int(row["preserved_count"]),
+            newly_assessed_count=int(row["newly_assessed_count"]),
+            terminal_assessed_count=int(row["terminal_assessed_count"]),
+            pending_count=int(row["pending_count"]),
+            failed_count=int(row["failed_count"]),
+            blocked_count=int(row["blocked_count"]),
+            unresolved_identity_count=int(
+                row["unresolved_identity_count"]
+            ),
+            duplicate_nonjob_invalid_count=int(
+                row["duplicate_nonjob_invalid_count"]
+            ),
+            detailed_final_count=int(row["detailed_final_count"]),
+            status=str(row["status"]),
+            metrics=dict(self._json_value(row.get("metrics")) or {}),
+            updated_at=self._timestamp_text(row.get("updated_at")),
+        )
 
     def save(self) -> None:
         return None
