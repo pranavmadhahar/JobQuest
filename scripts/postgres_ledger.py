@@ -424,7 +424,7 @@ class PostgresLLMCallLedger(LLMCallLedger):
             completed_at = now()
             """,
             (reason,),
-            where="status = 'SUCCEEDED'",
+            where="status IN ('INTENT_PERSISTED', 'IN_FLIGHT', 'SUCCEEDED')",
         )
 
     def mark_correction_succeeded(

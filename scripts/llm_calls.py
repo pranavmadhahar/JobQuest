@@ -374,7 +374,7 @@ class LLMCallLedger:
 
     def mark_invalid_output(self, call_id: str, reason: str = "") -> LLMCall:
         call = self._get(call_id)
-        if call.status == "SUCCEEDED":
+        if call.status in {"IN_FLIGHT", "INTENT_PERSISTED", "SUCCEEDED"}:
             call.status = "INVALID_OUTPUT"
         else:
             raise LLMCallError(f"cannot mark INVALID_OUTPUT from {call.status}")

@@ -463,7 +463,7 @@ def test_postgres_ledger_transitions_guard_invalid_states() -> None:
         "status IN ('IN_FLIGHT', 'INTENT_PERSISTED')",
         "status NOT IN ('SUCCEEDED', 'CACHED_REUSED')",
         "status NOT IN ('SUCCEEDED', 'CACHED_REUSED')",
-        "status = 'SUCCEEDED'",
+        "status IN ('INTENT_PERSISTED', 'IN_FLIGHT', 'SUCCEEDED')",
         "status = 'SUCCEEDED'",
         "status = 'INTENT_PERSISTED'",
         "status = 'INVALID_OUTPUT'",

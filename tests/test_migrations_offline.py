@@ -16,6 +16,7 @@ from scripts.migrate import (
     apply,
     check,
     checksum,
+    checksum_matches,
     discover_migrations,
     downgrade,
 )
@@ -156,6 +157,26 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
     assert apply(connection, migrations) == 0
     assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
     assert set(connection.applied) == {"0001", "0002", "0003", "0004"}
+
+
+def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
+    # Production recorded 0001-0003 with an older runner that stripped the
+    # final newline before hashing. The files now contain that newline.
+    connection = FakeMigrationConnection()
+    migrations = discover_migrations(MIGRATIONS)
+    assert apply(connection, migrations) == 0
+
+    path = MIGRATIONS / "0001_init.sql"
+    raw = path.read_bytes()
+    legacy = hashlib.sha256(
+        raw[:-1] if raw.endswith(b"\n") else raw
+    ).hexdigest()
+    assert checksum_matches(legacy, path)
+    connection.applied["0001"]["checksum"] = legacy
+
+    assert check(connection, migrations) == 0
+    assert apply(connection, migrations) == 0
+    assert connection.executed_migrations == ["0001", "0002", "0003", "0004"]
 
 
 def test_0002_is_forward_only_and_has_no_down_file() -> None:

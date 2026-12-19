@@ -229,7 +229,7 @@ def assert_schema_version(
     """Fail closed when the database schema is missing or incompatible."""
 
     version = get_schema_version(connection)
-    if version != expected:
+    if not isinstance(version, str) or version != expected:
         raise DatabaseError(
             f"database schema version {version!r} does not match required "
             f"{expected!r}; run the approved migrations or fail closed"

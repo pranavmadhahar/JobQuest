@@ -7,6 +7,7 @@ eligibility barrier is a separate, explicitly evidenced override.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
 
@@ -278,12 +279,18 @@ class EvaluationRecord:
     mandatory_barrier: bool = False
     barrier_evidence: dict[str, Any] = field(default_factory=dict)
     barrier_confidence: str = ""
+    professional_summary: str = ""
+    project_summary: str = ""
+    explanation: str = ""
+    key_gaps: str = ""
     finalization_status: str = "NOT_REQUIRED"
     supersedes_id: int | None = None
+    superseded_by: int | None = None
     is_current: bool = True
     is_final: bool = False
     status: str = "complete"
     evaluated_at: str = ""
+    id: int | None = None
 
     def __post_init__(self) -> None:
         if self.stage not in {"PRELIMINARY", "FINAL"}:
@@ -311,6 +318,7 @@ class EvaluationRecord:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "id": self.id,
             "opportunity_id": self.opportunity_id,
             "candidate_id": self.candidate_id,
             "policy_id": self.policy_id,
@@ -332,6 +340,11 @@ class EvaluationRecord:
             "mandatory_barrier": self.mandatory_barrier,
             "barrier_evidence": dict(self.barrier_evidence),
             "barrier_confidence": self.barrier_confidence,
+            "professional_summary": self.professional_summary,
+            "project_summary": self.project_summary,
+            "explanation": self.explanation,
+            "key_gaps": self.key_gaps,
+            "superseded_by": self.superseded_by,
             "status": self.status,
             "evaluated_at": self.evaluated_at,
         }
@@ -355,7 +368,7 @@ def build_evaluation_record(
         stage=stage,
         allow_not_established=(stage == "PRELIMINARY"),
     )
-    return EvaluationRecord(
+    record = EvaluationRecord(
         opportunity_id=opportunity_id,
         candidate_id=candidate_id,
         policy_id=policy_id,
@@ -373,6 +386,10 @@ def build_evaluation_record(
         mandatory_barrier=normalized["mandatory_barrier"],
         barrier_evidence=normalized["barrier_evidence"],
         barrier_confidence=normalized["barrier_confidence"],
+        professional_summary=str(payload.get("professional_summary") or ""),
+        project_summary=str(payload.get("project_summary") or ""),
+        explanation=str(payload.get("explanation") or ""),
+        key_gaps=str(payload.get("key_gaps") or ""),
         finalization_status=finalization_status,
         supersedes_id=supersedes_id,
         is_current=is_current,
@@ -383,6 +400,9 @@ def build_evaluation_record(
         ),
         status="complete",
     )
+    if not record.evaluated_at:
+        record.evaluated_at = datetime.now(timezone.utc).isoformat()
+    return record
 
 
 def _tier_rank(suitability: str) -> int:

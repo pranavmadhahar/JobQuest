@@ -20,6 +20,12 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from .assessment_repository import (
+    AssessmentRepository,
+    InMemoryAssessmentRepository,
+    JsonAssessmentRepository,
+    PostgresAssessmentRepository,
+)
 from .evaluation import (
     EvaluationError,
     build_evaluation_record,
@@ -106,6 +112,21 @@ class HandlerConfigurationError(ValueError):
     """Raised when an operational run lacks approved evaluation handlers."""
 
 
+class AssessmentSubmissionError(ValueError):
+    """Raised when a Hermes-submitted assessment cannot be accepted."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVALID_SUBMISSION",
+        correction_required: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.correction_required = correction_required
+
+
 @dataclass
 class PipelineDependencies:
     l2_handler: LLMHandler | None = None
@@ -127,6 +148,7 @@ class PipelineDependencies:
         Sequence[URLAttempt | Mapping[str, Any]],
     ] | None = None
     ledger: LLMCallLedger | None = None
+    assessment_repository: AssessmentRepository | None = None
     gmail_state_path: str | None = None
     gmail_sender: Any | None = None
     gmail_run_number: int = 0
@@ -882,6 +904,9 @@ def _default_pipeline_dependencies() -> PipelineDependencies:
                 data_dir / "checkpoint.json"
             ),
             ledger=JsonLLMCallLedger(data_dir / "ledger.json"),
+            assessment_repository=JsonAssessmentRepository(
+                data_dir / "assessments.json"
+            ),
         )
 
     settings = load_database_settings()
@@ -891,6 +916,7 @@ def _default_pipeline_dependencies() -> PipelineDependencies:
             opportunity_repository=PostgresOpportunityRepository(connection),
             run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
             ledger=PostgresLLMCallLedger(connection),
+            assessment_repository=PostgresAssessmentRepository(connection),
             connection=connection,
             owns_connection=True,
         )
@@ -927,6 +953,14 @@ def _validate_operational_dependencies(dependencies: PipelineDependencies) -> No
         raise PersistenceConfigurationError(
             "JOBQUEST_PERSISTENCE=postgres requires a PostgresLLMCallLedger; "
             "refusing to silently use JSON or in-memory ledger persistence"
+        )
+    if not isinstance(
+        dependencies.assessment_repository, PostgresAssessmentRepository
+    ):
+        raise PersistenceConfigurationError(
+            "JOBQUEST_PERSISTENCE=postgres requires a "
+            "PostgresAssessmentRepository; refusing to use non-normalized "
+            "assessment persistence"
         )
 
 
@@ -1055,12 +1089,15 @@ def run_pipeline(
     candidate_id: str = "candidate",
     policy_id: str = "policy",
     allow_offline_handlers: bool = False,
+    allow_missing_assessments: bool = False,
+    assessment_submissions: Sequence[Mapping[str, Any]] | None = None,
 ) -> PipelineResult:
     """Run the operational pipeline with validated persistence dependencies.
 
-    Operational mode requires approved L2 and evaluation handlers. Passing
-    ``allow_offline_handlers=True`` explicitly permits the existing offline
-    fixture handlers for tests or explicitly offline operation.
+    Operational mode requires approved L2 and evaluation handlers unless
+    ``allow_missing_assessments=True`` or Hermes-submitted ``assessment_submissions``
+    are provided.  The latter is the native Hermes-supplied-assessment path:
+    JobQuest validates/persists the submissions and never invokes a model.
     """
 
     active = dependencies or _default_pipeline_dependencies()
@@ -1081,6 +1118,8 @@ def run_pipeline(
                 candidate_id=candidate_id,
                 policy_id=policy_id,
                 allow_offline_handlers=allow_offline_handlers,
+                allow_missing_assessments=allow_missing_assessments,
+                assessment_submissions=assessment_submissions,
             )
         except LLMCallDeferred as exc:
             result = _deferred_partial_result(
@@ -1119,6 +1158,8 @@ def _run_pipeline_impl(
     candidate_id: str = "candidate",
     policy_id: str = "policy",
     allow_offline_handlers: bool = False,
+    allow_missing_assessments: bool = False,
+    assessment_submissions: Sequence[Mapping[str, Any]] | None = None,
 ) -> PipelineResult:
     """Run the frozen pipeline and return counts/status/checklist."""
 
@@ -1131,8 +1172,29 @@ def _run_pipeline_impl(
         dependencies.l2_handler = l2_handler
     if evaluation_handler is not None:
         dependencies.evaluation_handler = evaluation_handler
-    if not allow_offline_handlers:
+    submission_mode = assessment_submissions is not None
+    if not allow_offline_handlers and not (
+        allow_missing_assessments or submission_mode
+    ):
         _require_operational_handlers(dependencies)
+
+    submission_index: dict[tuple[str, str], Mapping[str, Any]] = {}
+    submission_metadata: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for item in assessment_submissions or []:
+        if not isinstance(item, Mapping):
+            raise ValueError("each assessment submission must be an object")
+        opportunity_id = str(item.get("opportunity_id") or "").strip()
+        if not opportunity_id:
+            raise ValueError("assessment submission is missing opportunity_id")
+        for key, stage in (
+            ("l2", "L2"),
+            ("preliminary", "PRELIMINARY"),
+            ("final", "FINAL"),
+        ):
+            value = item.get(key)
+            if value is not None:
+                submission_index[(opportunity_id, stage)] = value
+                submission_metadata[(opportunity_id, stage)] = item
     if (
         dependencies.run_repository is not None
         and getattr(dependencies.run_repository, "get", None) is not None
@@ -1158,7 +1220,7 @@ def _run_pipeline_impl(
         return result
 
     repository = dependencies.opportunity_repository or InMemoryOpportunityRepository()
-    screening = InMemoryScreeningRepository()
+    screening = dependencies.assessment_repository or InMemoryAssessmentRepository()
     ledger = dependencies.ledger or LLMCallLedger()
 
     rules = load_l1_rules(
@@ -1356,13 +1418,126 @@ def _run_pipeline_impl(
         ):
             commit(dependencies.connection)
 
+    def _persist_submission_attempt() -> None:
+        save_checkpoint("Partial", commit_after=False)
+        if dependencies.connection is not None:
+            commit(dependencies.connection)
+
+    def _record_submission_attempt(
+        logical_call_id: str,
+        payload: Mapping[str, Any],
+        *,
+        correction_attempt: int,
+        stage: str,
+        purpose: str,
+        invalid_reason: str | None = None,
+    ) -> str:
+        attempts = ledger.attempts_for(run_id, logical_call_id) if ledger else []
+        latest = attempts[-1] if attempts else None
+        if invalid_reason is not None:
+            if latest is None:
+                attempt_number = 1
+            elif latest.status == "INVALID_OUTPUT":
+                if correction_attempt == 1:
+                    raise AssessmentSubmissionError(
+                        "the corrected submission is also invalid; "
+                        "no further correction is permitted",
+                        code="CORRECTION_EXHAUSTED",
+                    )
+                raise AssessmentSubmissionError(
+                    "correction already attempted and was invalid",
+                    code="CORRECTION_ALREADY_USED",
+                )
+            elif latest.status == "SUCCEEDED":
+                raise AssessmentSubmissionError(
+                    "a valid submission already exists for this logical call",
+                    code="DUPLICATE_SUBMISSION",
+                )
+            else:
+                raise AssessmentSubmissionError(
+                    f"cannot submit from ledger state {latest.status}",
+                    code="ATTEMPT_STATE",
+                )
+        else:
+            if latest is None:
+                attempt_number = 1
+            elif latest.status == "SUCCEEDED":
+                if correction_attempt:
+                    raise AssessmentSubmissionError(
+                        "correction already used for this logical call",
+                        code="CORRECTION_ALREADY_USED",
+                    )
+                return "reused"
+            elif latest.status == "INVALID_OUTPUT":
+                if correction_attempt != 1:
+                    raise AssessmentSubmissionError(
+                        "correction already attempted and was invalid",
+                        code="CORRECTION_ALREADY_USED",
+                    )
+                attempt_number = 2
+            else:
+                raise AssessmentSubmissionError(
+                    f"cannot submit from ledger state {latest.status}",
+                    code="ATTEMPT_STATE",
+                )
+
+        attempt_call_id = _resolve_attempt_call_id(
+            ledger, logical_call_id, run_id, attempt_number
+        )
+        if ledger is None:
+            raise AssessmentSubmissionError(
+                "an LLM call ledger is required for submission attempt scoping"
+            )
+        ledger.record_intent(
+            call_id=attempt_call_id,
+            stage=("L2_CORRECTION" if correction_attempt else stage),
+            scope=run_id,
+            purpose=purpose,
+            prompt_hash=_stable_hash({"logical": logical_call_id}),
+            input_hash=_stable_hash(payload),
+            logical_call_id=logical_call_id,
+            attempt=attempt_number,
+            idempotency_key=attempt_call_id,
+            request_snapshot={
+                "logical_call_id": logical_call_id,
+                "attempt": attempt_number,
+                "payload": dict(payload),
+            },
+        )
+        ledger.mark_in_flight(attempt_call_id)
+        if invalid_reason is not None:
+            ledger.mark_invalid_output(attempt_call_id, reason=invalid_reason)
+        else:
+            ledger.mark_succeeded(
+                attempt_call_id,
+                output_hash=_stable_hash(payload),
+                response_snapshot=dict(payload),
+            )
+        _persist_submission_attempt()
+        return "correction_accepted" if correction_attempt else "accepted"
+
     for opportunity in opportunities:
         opportunity_id = opportunity["opportunity_id"]
 
         prior_state = opportunity_states.get(opportunity_id) or {}
-        if prior_state.get("decision") in {"EXCLUDE", "DEFER", "NOT_EVALUATED"}:
+        if prior_state.get("decision") in {"EXCLUDE", "DEFER"}:
             continue
         if prior_state.get("finalized") is True:
+            # A finalized opportunity is immutable. Validate any submitted
+            # final against the ledger before skipping so a second correction
+            # cannot bypass the one-correction bound.
+            final_key = (opportunity_id, "FINAL")
+            if final_key in submission_index:
+                payload = submission_index[final_key]
+                metadata = submission_metadata[final_key]
+                correction_attempt = int(metadata.get("correction_attempt") or 0)
+                _record_submission_attempt(
+                    f"eval:{opportunity_id}:FINAL:{policy_id}",
+                    payload,
+                    correction_attempt=correction_attempt,
+                    stage="FINAL",
+                    purpose="final_evaluation",
+                )
             continue
 
         l1 = evaluate_l1(
@@ -1371,7 +1546,7 @@ def _run_pipeline_impl(
             candidate_id=candidate_id,
             policy_id=policy_id,
         )
-        screening.record_l1(l1)
+        l1 = screening.record_l1(l1)
         if l1.result == "NOT_EVALUATED":
             missing_l1.append(opportunity_id)
             l1_not_evaluated_count += 1
@@ -1441,90 +1616,140 @@ def _run_pipeline_impl(
                             )
                     raise
 
-            try:
-                existing_l2 = _ledger_attempt(ledger, run_id, l2_call_id, 1)
-                if (
-                    existing_l2 is not None
-                    and existing_l2.status == "INVALID_OUTPUT"
-                ):
-                    l2 = run_l2_correction(
-                        existing_l2.error_message
-                        or "invalid L2 output"
+            if submission_mode and (opportunity_id, "L2") in submission_index:
+                payload = submission_index[(opportunity_id, "L2")]
+                metadata = submission_metadata[(opportunity_id, "L2")]
+                correction_attempt = int(metadata.get("correction_attempt") or 0)
+                if str(payload.get("opportunity_id") or opportunity_id) != opportunity_id:
+                    raise AssessmentSubmissionError(
+                        f"L2 submission is for a different opportunity",
+                        code="OPPORTUNITY_MISMATCH",
                     )
-                    screening.record_l2(l2)
-                else:
-                    def invoke_l2() -> Mapping[str, Any]:
-                        if dependencies.l2_handler is not None:
-                            return dependencies.l2_handler(opportunity, l1)
-                        if allow_offline_handlers:
-                            return _default_l2_handler(opportunity, l1)
-                        raise HandlerConfigurationError(
-                            "operational pipeline execution requires an L2 handler"
-                        )
-
-                    payload = _ledger_invoke(
-                        ledger,
-                        None,
-                        call_id=l2_call_id,
-                        stage="L2",
-                        scope=run_id,
-                        purpose="contextual_screening",
-                        input_value={
-                            "opportunity": opportunity,
-                            "l1": l1.to_dict(),
-                        },
-                        invoke=invoke_l2,
-                        connection=dependencies.connection,
-                        checkpoint=lambda: save_checkpoint(
-                            "Partial", commit_after=False
-                        ),
-                    )
-                    l2 = validate_l2_payload(payload, l1)
-                    screening.record_l2(l2)
-            except (ScreeningError, EvaluationError) as exc:
-                # Invalid/failed L2 is Not Evaluated, never a completed
-                # Defer/Retain and never a silent success.
-                l2 = None
-                if ledger is not None:
-                    l2_call = _ledger_attempt(ledger, run_id, l2_call_id, 1)
-                    if l2_call is not None and l2_call.status == "SUCCEEDED":
-                        ledger.mark_invalid_output(
-                            l2_call.call_id, reason=str(exc)
-                        )
                 try:
-                    l2 = run_l2_correction(str(exc))
-                    screening.record_l2(l2)
-                except (ScreeningError, EvaluationError):
+                    l2 = validate_l2_payload(payload, l1)
+                except (ScreeningError, EvaluationError) as exc:
+                    _record_submission_attempt(
+                        l2_call_id,
+                        payload,
+                        correction_attempt=correction_attempt,
+                        stage="L2",
+                        purpose="contextual_screening",
+                        invalid_reason=str(exc),
+                    )
+                    raise AssessmentSubmissionError(
+                        f"L2 submission rejected: {exc}",
+                        code="INVALID_OUTPUT",
+                        correction_required=True,
+                    ) from exc
+                _record_submission_attempt(
+                    l2_call_id,
+                    payload,
+                    correction_attempt=correction_attempt,
+                    stage="L2",
+                    purpose="contextual_screening",
+                )
+                screening.record_l2(l2)
+            elif submission_mode:
+                current_l2 = screening.current_l2(
+                    opportunity_id, candidate_id, policy_id
+                )
+                if current_l2 is not None:
+                    l2 = current_l2
+                elif allow_missing_assessments:
                     l2 = None
-                if l2 is None:
-                    screening.record_l1(
+                else:
+                    raise AssessmentSubmissionError(
+                        "L2 is required before a later submission",
+                        code="MISSING_PREREQUISITE",
+                        correction_required=False,
+                    )
+            elif allow_missing_assessments:
+                l2 = None
+            else:
+                try:
+                    existing_l2 = _ledger_attempt(ledger, run_id, l2_call_id, 1)
+                    if (
+                        existing_l2 is not None
+                        and existing_l2.status == "INVALID_OUTPUT"
+                    ):
+                        l2 = run_l2_correction(
+                            existing_l2.error_message
+                            or "invalid L2 output"
+                        )
+                        l2 = screening.record_l2(l2)
+                    else:
+                        def invoke_l2() -> Mapping[str, Any]:
+                            if dependencies.l2_handler is not None:
+                                return dependencies.l2_handler(opportunity, l1)
+                            if allow_offline_handlers:
+                                return _default_l2_handler(opportunity, l1)
+                            raise HandlerConfigurationError(
+                                "operational pipeline execution requires an L2 handler"
+                            )
+
+                        payload = _ledger_invoke(
+                            ledger,
+                            None,
+                            call_id=l2_call_id,
+                            stage="L2",
+                            scope=run_id,
+                            purpose="contextual_screening",
+                            input_value={
+                                "opportunity": opportunity,
+                                "l1": l1.to_dict(),
+                            },
+                            invoke=invoke_l2,
+                            connection=dependencies.connection,
+                            checkpoint=lambda: save_checkpoint(
+                                "Partial", commit_after=False
+                            ),
+                        )
+                        l2 = validate_l2_payload(payload, l1)
+                        l2 = screening.record_l2(l2)
+                except (ScreeningError, EvaluationError) as exc:
+                    # Invalid/failed L2 is Not Evaluated, never a completed
+                    # Defer/Retain and never a silent success.
+                    l2 = None
+                    if ledger is not None:
+                        l2_call = _ledger_attempt(ledger, run_id, l2_call_id, 1)
+                        if l2_call is not None and l2_call.status == "SUCCEEDED":
+                            ledger.mark_invalid_output(
+                                l2_call.call_id, reason=str(exc)
+                            )
+                    try:
+                        l2 = run_l2_correction(str(exc))
+                        l2 = screening.record_l2(l2)
+                    except (ScreeningError, EvaluationError):
+                        l2 = None
+                    if l2 is None:
+                        l1 = screening.record_l1(
+                            L1Result(
+                                opportunity_id=opportunity_id,
+                                candidate_id=candidate_id,
+                                policy_id=policy_id,
+                                result="NOT_EVALUATED",
+                                processing_reason=f"L2_INVALID_OR_FAILED: {exc}",
+                                evidence={"basis": "l2_error"},
+                            )
+                        )
+                        missing_l1.append(opportunity_id)
+                        l1_not_evaluated_count += 1
+                except LLMCallUncertain as exc:
+                    errors.append(f"{opportunity_id} L2 uncertain: {exc}")
+                    l2 = None
+                    l1 = screening.record_l1(
                         L1Result(
                             opportunity_id=opportunity_id,
                             candidate_id=candidate_id,
                             policy_id=policy_id,
                             result="NOT_EVALUATED",
-                            processing_reason=f"L2_INVALID_OR_FAILED: {exc}",
-                            evidence={"basis": "l2_error"},
+                            processing_reason=f"L2_UNCERTAIN: {exc}",
+                            evidence={"basis": "llm_uncertain"},
                         )
                     )
                     missing_l1.append(opportunity_id)
                     l1_not_evaluated_count += 1
-            except LLMCallUncertain as exc:
-                errors.append(f"{opportunity_id} L2 uncertain: {exc}")
-                l2 = None
-                screening.record_l1(
-                    L1Result(
-                        opportunity_id=opportunity_id,
-                        candidate_id=candidate_id,
-                        policy_id=policy_id,
-                        result="NOT_EVALUATED",
-                        processing_reason=f"L2_UNCERTAIN: {exc}",
-                        evidence={"basis": "llm_uncertain"},
-                    )
-                )
-                missing_l1.append(opportunity_id)
-                l1_not_evaluated_count += 1
-                mandatory_pending = True
+                    mandatory_pending = True
 
         if l1.result == "PASSED" and l2 is None:
             if opportunity_id not in missing_l2:
@@ -1533,10 +1758,10 @@ def _run_pipeline_impl(
         decision = derive_final_decision(
             l1,
             l2,
-            l1_id=f"l1_{opportunity_id}",
-            l2_id=f"l2_{opportunity_id}" if l2 else "",
+            l1_id=getattr(l1, "id", None) or f"l1_{opportunity_id}",
+            l2_id=str(getattr(l2, "id", "") or "") if l2 is not None else "",
         )
-        screening.record_decision(decision)
+        decision = screening.record_decision(decision)
         if not any(
             item.get("opportunity_id") == opportunity_id for item in decisions
         ):
@@ -1564,57 +1789,104 @@ def _run_pipeline_impl(
             if prior_preliminary is not None:
                 preliminary = prior_preliminary
             else:
-                try:
-                    def invoke_preliminary() -> Mapping[str, Any]:
-                        if dependencies.evaluation_handler is not None:
-                            return dependencies.evaluation_handler(
-                                opportunity,
-                                stage="PRELIMINARY",
-                                prior=None,
-                            )
-                        if allow_offline_handlers:
-                            return _default_evaluation_handler(
-                                opportunity, stage="PRELIMINARY"
-                            )
-                        raise HandlerConfigurationError(
-                            "operational pipeline execution requires an evaluation handler"
+                if submission_mode and (opportunity_id, "PRELIMINARY") in submission_index:
+                    payload = submission_index[(opportunity_id, "PRELIMINARY")]
+                    metadata = submission_metadata[(opportunity_id, "PRELIMINARY")]
+                    correction_attempt = int(metadata.get("correction_attempt") or 0)
+                    logical_call_id = (
+                        f"eval:{opportunity_id}:PRELIMINARY:{policy_id}"
+                    )
+                    try:
+                        preliminary_record = build_evaluation_record(
+                            payload,
+                            opportunity_id=opportunity_id,
+                            candidate_id=candidate_id,
+                            policy_id=policy_id,
+                            version=1,
+                            stage="PRELIMINARY",
+                            finalization_status="NOT_REQUIRED",
                         )
-
-                    preliminary_payload = _ledger_invoke(
-                        ledger,
-                        None,
-                        call_id=f"eval:{opportunity_id}:PRELIMINARY:{policy_id}",
+                    except (EvaluationError, ScreeningError) as exc:
+                        _record_submission_attempt(
+                            logical_call_id,
+                            payload,
+                            correction_attempt=correction_attempt,
+                            stage="PRELIMINARY",
+                            purpose="preliminary_evaluation",
+                            invalid_reason=str(exc),
+                        )
+                        raise AssessmentSubmissionError(
+                            f"preliminary submission rejected: {exc}",
+                            code="INVALID_OUTPUT",
+                            correction_required=True,
+                        ) from exc
+                    _record_submission_attempt(
+                        logical_call_id,
+                        payload,
+                        correction_attempt=correction_attempt,
                         stage="PRELIMINARY",
-                        scope=run_id,
                         purpose="preliminary_evaluation",
-                        input_value={"opportunity": opportunity},
-                        invoke=invoke_preliminary,
-                        connection=dependencies.connection,
-                        checkpoint=lambda: save_checkpoint(
-                            "Partial", commit_after=False
-                        ),
                     )
-                    preliminary_record = build_evaluation_record(
-                        preliminary_payload,
-                        opportunity_id=opportunity_id,
-                        candidate_id=candidate_id,
-                        policy_id=policy_id,
-                        version=1,
-                        stage="PRELIMINARY",
-                        finalization_status="NOT_REQUIRED",
-                    )
-                    preliminary = preliminary_record.to_dict()
+                    preliminary = screening.record_evaluation(
+                        preliminary_record
+                    ).to_dict()
                     evaluations.append(preliminary)
-                except (EvaluationError, ScreeningError) as exc:
-                    errors.append(f"{opportunity_id} preliminary evaluation failed: {exc}")
-                    mandatory_pending = True
-                    if opportunity_id not in preliminary_pending:
-                        preliminary_pending.append(opportunity_id)
-                except LLMCallUncertain as exc:
-                    errors.append(f"{opportunity_id} preliminary uncertain: {exc}")
-                    mandatory_pending = True
-                    if opportunity_id not in preliminary_pending:
-                        preliminary_pending.append(opportunity_id)
+                elif allow_missing_assessments:
+                    preliminary = None
+                else:
+                    try:
+                        def invoke_preliminary() -> Mapping[str, Any]:
+                            if dependencies.evaluation_handler is not None:
+                                return dependencies.evaluation_handler(
+                                    opportunity,
+                                    stage="PRELIMINARY",
+                                    prior=None,
+                                )
+                            if allow_offline_handlers:
+                                return _default_evaluation_handler(
+                                    opportunity, stage="PRELIMINARY"
+                                )
+                            raise HandlerConfigurationError(
+                                "operational pipeline execution requires an evaluation handler"
+                            )
+
+                        preliminary_payload = _ledger_invoke(
+                            ledger,
+                            None,
+                            call_id=f"eval:{opportunity_id}:PRELIMINARY:{policy_id}",
+                            stage="PRELIMINARY",
+                            scope=run_id,
+                            purpose="preliminary_evaluation",
+                            input_value={"opportunity": opportunity},
+                            invoke=invoke_preliminary,
+                            connection=dependencies.connection,
+                            checkpoint=lambda: save_checkpoint(
+                                "Partial", commit_after=False
+                            ),
+                        )
+                        preliminary_record = build_evaluation_record(
+                            preliminary_payload,
+                            opportunity_id=opportunity_id,
+                            candidate_id=candidate_id,
+                            policy_id=policy_id,
+                            version=1,
+                            stage="PRELIMINARY",
+                            finalization_status="NOT_REQUIRED",
+                        )
+                        preliminary = screening.record_evaluation(
+                            preliminary_record
+                        ).to_dict()
+                        evaluations.append(preliminary)
+                    except (EvaluationError, ScreeningError) as exc:
+                        errors.append(f"{opportunity_id} preliminary evaluation failed: {exc}")
+                        mandatory_pending = True
+                        if opportunity_id not in preliminary_pending:
+                            preliminary_pending.append(opportunity_id)
+                    except LLMCallUncertain as exc:
+                        errors.append(f"{opportunity_id} preliminary uncertain: {exc}")
+                        mandatory_pending = True
+                        if opportunity_id not in preliminary_pending:
+                            preliminary_pending.append(opportunity_id)
 
             triggers = research_triggers(
                 opportunity,
@@ -1714,66 +1986,113 @@ def _run_pipeline_impl(
                 )
 
             if not pending_final:
-                try:
-                    def invoke_final() -> Mapping[str, Any]:
-                        if dependencies.evaluation_handler is not None:
-                            return dependencies.evaluation_handler(
-                                opportunity,
-                                stage="FINAL",
-                                prior=preliminary,
-                            )
-                        if allow_offline_handlers:
-                            return _default_evaluation_handler(
-                                opportunity,
-                                stage="FINAL",
-                                prior=preliminary,
-                            )
-                        raise HandlerConfigurationError(
-                            "operational pipeline execution requires an evaluation handler"
+                if submission_mode and (opportunity_id, "FINAL") in submission_index:
+                    payload = submission_index[(opportunity_id, "FINAL")]
+                    metadata = submission_metadata[(opportunity_id, "FINAL")]
+                    correction_attempt = int(metadata.get("correction_attempt") or 0)
+                    logical_call_id = f"eval:{opportunity_id}:FINAL:{policy_id}"
+                    preliminary_id = preliminary.get("id") if preliminary else None
+                    try:
+                        final_record = build_evaluation_record(
+                            payload,
+                            opportunity_id=opportunity_id,
+                            candidate_id=candidate_id,
+                            policy_id=policy_id,
+                            version=2,
+                            stage="FINAL",
+                            finalization_status="FINALIZED",
+                            supersedes_id=preliminary_id,
                         )
-
-                    final_payload = _ledger_invoke(
-                        ledger,
-                        None,
-                        call_id=f"eval:{opportunity_id}:FINAL:{policy_id}",
+                    except (EvaluationError, ScreeningError, ValueError) as exc:
+                        _record_submission_attempt(
+                            logical_call_id,
+                            payload,
+                            correction_attempt=correction_attempt,
+                            stage="FINAL",
+                            purpose="final_evaluation",
+                            invalid_reason=str(exc),
+                        )
+                        raise AssessmentSubmissionError(
+                            f"final submission rejected: {exc}",
+                            code="INVALID_OUTPUT",
+                            correction_required=True,
+                        ) from exc
+                    _record_submission_attempt(
+                        logical_call_id,
+                        payload,
+                        correction_attempt=correction_attempt,
                         stage="FINAL",
-                        scope=run_id,
                         purpose="final_evaluation",
-                        input_value={"opportunity": opportunity, "preliminary": preliminary},
-                        invoke=invoke_final,
-                        connection=dependencies.connection,
-                        checkpoint=lambda: save_checkpoint(
-                            "Partial", commit_after=False
-                        ),
                     )
-                    final_record = build_evaluation_record(
-                        final_payload,
-                        opportunity_id=opportunity_id,
-                        candidate_id=candidate_id,
-                        policy_id=policy_id,
-                        version=2,
-                        stage="FINAL",
-                        finalization_status="FINALIZED",
-                        # DEFERRED: no V1 detailed-evaluation persistence path
-                        # writes this record to PostgreSQL. Replace with the
-                        # actual preliminary evaluation_id when that
-                        # repository is implemented; 1 is not a real FK.
-                        supersedes_id=1,
-                    )
-                    final = final_record.to_dict()
+                    final = screening.record_evaluation(final_record).to_dict()
                     evaluations.append(final)
-                except (EvaluationError, ScreeningError) as exc:
-                    errors.append(f"{opportunity_id} final evaluation failed: {exc}")
-                    mandatory_pending = True
-                    retain_missing_final.append(opportunity_id)
-                    stages["final"] = "pending"
-                    pending_final = True
-                except LLMCallUncertain as exc:
-                    errors.append(f"{opportunity_id} final uncertain: {exc}")
-                    mandatory_pending = True
-                    retain_missing_final.append(opportunity_id)
-                    stages["final"] = "pending"
-                    pending_final = True
+                elif allow_missing_assessments:
+                    final = None
+                else:
+                    try:
+                        def invoke_final() -> Mapping[str, Any]:
+                            if dependencies.evaluation_handler is not None:
+                                return dependencies.evaluation_handler(
+                                    opportunity,
+                                    stage="FINAL",
+                                    prior=preliminary,
+                                )
+                            if allow_offline_handlers:
+                                return _default_evaluation_handler(
+                                    opportunity,
+                                    stage="FINAL",
+                                    prior=preliminary,
+                                )
+                            raise HandlerConfigurationError(
+                                "operational pipeline execution requires an evaluation handler"
+                            )
+
+                        final_payload = _ledger_invoke(
+                            ledger,
+                            None,
+                            call_id=f"eval:{opportunity_id}:FINAL:{policy_id}",
+                            stage="FINAL",
+                            scope=run_id,
+                            purpose="final_evaluation",
+                            input_value={
+                                "opportunity": opportunity,
+                                "preliminary": preliminary,
+                            },
+                            invoke=invoke_final,
+                            connection=dependencies.connection,
+                            checkpoint=lambda: save_checkpoint(
+                                "Partial", commit_after=False
+                            ),
+                        )
+                        preliminary_id = (
+                            preliminary.get("id") if preliminary else None
+                        )
+                        final_record = build_evaluation_record(
+                            final_payload,
+                            opportunity_id=opportunity_id,
+                            candidate_id=candidate_id,
+                            policy_id=policy_id,
+                            version=2,
+                            stage="FINAL",
+                            finalization_status="FINALIZED",
+                            supersedes_id=preliminary_id,
+                        )
+                        final = screening.record_evaluation(
+                            final_record
+                        ).to_dict()
+                        evaluations.append(final)
+                    except (EvaluationError, ScreeningError) as exc:
+                        errors.append(f"{opportunity_id} final evaluation failed: {exc}")
+                        mandatory_pending = True
+                        retain_missing_final.append(opportunity_id)
+                        stages["final"] = "pending"
+                        pending_final = True
+                    except LLMCallUncertain as exc:
+                        errors.append(f"{opportunity_id} final uncertain: {exc}")
+                        mandatory_pending = True
+                        retain_missing_final.append(opportunity_id)
+                        stages["final"] = "pending"
+                        pending_final = True
 
             # Store verification/research provenance for reporting.
             if verification is not None:
@@ -1833,6 +2152,17 @@ def _run_pipeline_impl(
             and final.get("finalization_status") == "FINALIZED"
         ):
             retain_missing_final.remove(opportunity_id)
+        if allow_missing_assessments and decision.final_outcome == "RETAIN":
+            if preliminary is None and (
+                opportunity_id,
+                "PRELIMINARY",
+            ) not in submission_index and opportunity_id not in preliminary_pending:
+                preliminary_pending.append(opportunity_id)
+            if final is None and (
+                opportunity_id,
+                "FINAL",
+            ) not in submission_index and opportunity_id not in retain_missing_final:
+                retain_missing_final.append(opportunity_id)
         # A preliminary failure is mandatory even when a final evaluation later
         # succeeds; do not let the final path clear it.
         mandatory_pending = (
@@ -1880,6 +2210,42 @@ def _run_pipeline_impl(
         raw.get("identity_status") in {"ambiguous", "unidentified"}
         for raw in saved_raw
     )
+    # Coverage is restored from checkpoints on resume. Reconcile it with the
+    # current opportunity state so a successful submission clears its stale
+    # missing-work entry without losing genuinely pending work.
+    for opportunity_id in list(missing_l2):
+        state = opportunity_states.get(opportunity_id, {})
+        decision = state.get("decision_data") or {}
+        if decision.get("l2_id"):
+            missing_l2.remove(opportunity_id)
+    for opportunity_id in list(missing_decisions):
+        state = opportunity_states.get(opportunity_id, {})
+        if state.get("decision_data") or state.get("decision"):
+            missing_decisions.remove(opportunity_id)
+    for opportunity_id in list(retain_missing_final):
+        state = opportunity_states.get(opportunity_id, {})
+        if state.get("final") or (state.get("decision_data") or {}).get("final_evaluation_id"):
+            retain_missing_final.remove(opportunity_id)
+    # A finalized final supersedes its successful preliminary. A preliminary
+    # that failed stays mandatory even when a later final succeeds, so only
+    # clear this entry when the checkpoint records a successful preliminary
+    # and a finalized final (the failed-preliminary test keeps preliminary
+    # false and must not be reconciled away).
+    for opportunity_id in list(preliminary_pending):
+        state = opportunity_states.get(opportunity_id, {})
+        if state.get("preliminary") and state.get("finalized"):
+            preliminary_pending.remove(opportunity_id)
+
+    # Recompute the derived stage flags after reconciliation; the earlier
+    # assignments above reflect the restored checkpoint, not the reconciled
+    # current opportunity state.
+    mandatory_pending = bool(retain_missing_final or preliminary_pending) or mandatory_failed
+    stages["l1"] = "completed" if not missing_l1 else "pending"
+    stages["l2"] = "completed" if not missing_l2 else "pending"
+    stages["preliminary"] = "completed" if not preliminary_pending else "pending"
+    stages["research_verification"] = "pending" if mandatory_pending else "completed"
+    stages["final"] = "pending" if retain_missing_final else "completed"
+
     coverage = {
         "raw_listings": len(raw_listings),
         "valid_raw_listings": len(saved_raw),

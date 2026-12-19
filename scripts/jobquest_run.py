@@ -11,10 +11,9 @@ The process is fail-closed:
 * PostgreSQL is the only persistence mode accepted by this operational runner.
 * Missing PostgreSQL configuration or a connection failure is a configuration
   error; JSON/in-memory repositories are never substituted.
-* Missing LLM/evaluation handlers are a configuration error unless the request
-  selects both built-in `"hermes_proxy"` handlers (which start and stop the
-  local Hermes Nous proxy for the run), or an explicit offline-fixture mode
-  is requested by the library caller for tests.
+* Missing LLM/evaluation handlers are a configuration error unless explicit
+  handlers or an explicit offline-fixture mode are supplied by the library
+  caller for tests. The built-in proxy and direct provider adapters are gone.
 * Reporting adapters are only built when the request explicitly provides a
   Sheets configuration or injects them. Gmail remains disabled unless the
   request enables it and an authorized sender/state is available.
@@ -31,7 +30,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence, cast
 
 import yaml
 
@@ -52,6 +51,7 @@ try:
         JsonOpportunityRepository,
         PostgresOpportunityRepository,
     )
+    from .assessment_repository import PostgresAssessmentRepository
     from .pipeline import (
         LLMHandler,
         PipelineDependencies,
@@ -80,6 +80,7 @@ except ImportError:  # direct script execution: python scripts/jobquest_run.py
         JsonOpportunityRepository,
         PostgresOpportunityRepository,
     )
+    from scripts.assessment_repository import PostgresAssessmentRepository
     from scripts.pipeline import (
         LLMHandler,
         PipelineDependencies,
@@ -213,10 +214,10 @@ def _parse_json(text: str) -> Any:
         ) from exc
 
 
-def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
+def _require_mapping(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise InvalidRequestError(f"{label} must be a JSON object")
-    return value
+    return dict(value)
 
 
 def _require_list(value: Any, label: str) -> list[Any]:
@@ -687,32 +688,6 @@ def _normalize_request(request: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_proxy_handler_context(
-    *,
-    config: Any,
-    manifest: str | Path,
-    candidate: Mapping[str, Any],
-    preferences: Mapping[str, Any],
-) -> Any:
-    """Build the Hermes proxy handler context with shared resume evidence.
-
-    The shared loader is called once per run. If resume access fails, the
-    context carries an explicit UNAVAILABLE status so the evaluation prompt can
-    distinguish that from profile-only evidence.
-    """
-
-    from scripts.llm_adapters import HermesProxyHandlerContext
-    from scripts.resume_access import discovery_resume_context
-
-    return HermesProxyHandlerContext(
-        config=config,
-        manifest=manifest,
-        candidate=candidate,
-        preferences=preferences,
-        resume_evidence=discovery_resume_context(candidate),
-    )
-
-
 def build_dependencies(
     *,
     settings: Any | None = None,
@@ -737,6 +712,7 @@ def build_dependencies(
             opportunity_repository=PostgresOpportunityRepository(connection),
             run_checkpoint_repository=PostgresRunCheckpointRepository(connection),
             ledger=PostgresLLMCallLedger(connection),
+            assessment_repository=PostgresAssessmentRepository(connection),
             connection=connection,
             owns_connection=True,
             sheets_writer=sheets_writer,
@@ -751,20 +727,6 @@ def build_dependencies(
     except Exception:
         close(connection)
         raise
-
-
-def load_hermes_proxy_config():
-    """Load proxy settings lazily so importing the runner stays light."""
-    from scripts.llm_hermes import load_hermes_proxy_config as _load
-
-    return _load()
-
-
-def managed_hermes_proxy(base_url: str):
-    """Manage the local proxy lazily so importing the runner stays light."""
-    from scripts.llm_hermes import managed_hermes_proxy as _managed
-
-    return _managed(base_url)
 
 
 def _header_variant(
@@ -1062,7 +1024,7 @@ def _resolve_handler(
         ) from exc
     if not callable(handler):
         raise ConfigurationError(f"handlers.{label} is not callable: {spec!r}")
-    return handler
+    return cast(LLMHandler, handler)
 
 
 def _resolve_adapter(
@@ -1092,7 +1054,9 @@ def _build_project_gmail_adapters() -> tuple[Any, Callable[..., Mapping[str, Any
     from scripts.gmail_api import build_gmail_sender, load_gmail_config
 
     config = load_gmail_config()
-    sender = build_gmail_sender(config)
+    # Refresh and atomically persist an expired token using the project-owned
+    # refresh token; never use a global or Sheets token as a fallback.
+    sender = build_gmail_sender(config, refresh=True)
     return sender, sender.read_back
 
 
@@ -1243,21 +1207,6 @@ def _build_reporting(
     )
 
 
-class RunnerCleanupError(RuntimeError):
-    """Raised when managed proxy cleanup fails during a runner request."""
-
-    def __init__(
-        self,
-        original: BaseException | None,
-        cleanup: BaseException,
-        request_id: str | None = None,
-    ) -> None:
-        self.original = original
-        self.cleanup = cleanup
-        self.request_id = request_id
-        super().__init__(f"Hermes proxy cleanup failed: {cleanup}")
-
-
 def run_request(
     request: Mapping[str, Any],
     *,
@@ -1276,64 +1225,25 @@ def run_request(
     pipeline_runner: Callable[..., PipelineResult | Mapping[str, Any]] | None = None,
     allow_offline_handlers: bool = False,
 ) -> tuple[dict[str, Any], int]:
-    """Run a JobQuest request, surfacing proxy-cleanup failures.
+    """Run a JobQuest request with an explicitly supplied or offline handler."""
 
-    The implementation owns the managed proxy lifecycle. If cleanup fails
-    after a pipeline failure, the original pipeline exception is preserved as
-    ``RunnerCleanupError.original`` and both failures are reported.
-    """
-
-    try:
-        return _run_request_body(
-            request,
-            dependencies=dependencies,
-            connection=connection,
-            l2_handler=l2_handler,
-            evaluation_handler=evaluation_handler,
-            l2_correction_handler=l2_correction_handler,
-            sheets_writer=sheets_writer,
-            run_history_writer=run_history_writer,
-            gmail_state_path=gmail_state_path,
-            gmail_sender=gmail_sender,
-            gmail_read_back=gmail_read_back,
-            gmail_run_number=gmail_run_number,
-            gmail_dry_run=gmail_dry_run,
-            pipeline_runner=pipeline_runner,
-            allow_offline_handlers=allow_offline_handlers,
-        )
-    except RunnerCleanupError as exc:
-        original = exc.original
-        from scripts.llm_hermes import HermesProxyError
-
-        if isinstance(original, RunnerError):
-            message = f"{original}; Hermes proxy cleanup failed: {exc.cleanup}"
-            code = original.code
-            exit_code = original.exit_code
-        elif isinstance(original, HermesProxyError):
-            message = f"{original}; Hermes proxy cleanup failed: {exc.cleanup}"
-            code = "CONFIGURATION_ERROR"
-            exit_code = EXIT_CONFIGURATION_ERROR
-        elif original is None:
-            message = f"Hermes proxy cleanup failed: {exc.cleanup}"
-            code = "INTERNAL_ERROR"
-            exit_code = EXIT_INTERNAL_ERROR
-        else:
-            message = (
-                f"pipeline failed: {original}; "
-                f"Hermes proxy cleanup failed: {exc.cleanup}"
-            )
-            code = "INTERNAL_ERROR"
-            exit_code = EXIT_INTERNAL_ERROR
-        request_id = exc.request_id
-        return (
-            _error_output(
-                code=code,
-                message=message,
-                exit_code=exit_code,
-                request_id=request_id,
-            ),
-            exit_code,
-        )
+    return _run_request_body(
+        request,
+        dependencies=dependencies,
+        connection=connection,
+        l2_handler=l2_handler,
+        evaluation_handler=evaluation_handler,
+        l2_correction_handler=l2_correction_handler,
+        sheets_writer=sheets_writer,
+        run_history_writer=run_history_writer,
+        gmail_state_path=gmail_state_path,
+        gmail_sender=gmail_sender,
+        gmail_read_back=gmail_read_back,
+        gmail_run_number=gmail_run_number,
+        gmail_dry_run=gmail_dry_run,
+        pipeline_runner=pipeline_runner,
+        allow_offline_handlers=allow_offline_handlers,
+    )
 
 
 def _run_request_body(
@@ -1359,26 +1269,11 @@ def _run_request_body(
     Returns the JSON-serializable output and the documented process exit code.
     """
 
-    # Proxy imports are intentionally local: importing the runner must not load
-    # proxy lifecycle code, so the native plugin can use the runner without
-    # retaining a JobQuest-owned proxy/provider path.
-    from scripts.llm_adapters import (
-        build_hermes_proxy_evaluation_handler,
-        build_hermes_proxy_l2_handler,
-    )
-    from scripts.llm_hermes import (
-        HermesProxyConfig,
-        HermesProxyError,
-    )
-
     runner = pipeline_runner or run_pipeline
     request_id: str | None = None
     owns_connection = False
     active_connection: Any | None = None
     active_dependencies = dependencies
-    proxy_context: Any | None = None
-    hermes_config: HermesProxyConfig | None = None
-    pipeline_error: BaseException | None = None
     connection_committed = False
     run_lock_held = False
 
@@ -1448,75 +1343,18 @@ def _run_request_body(
         resolved_l2 = l2_handler
         resolved_evaluation = evaluation_handler
         handler_specs = normalized["handlers"]
-        if "nous" in handler_specs.values():
-            raise InvalidRequestError(
-                "the direct provider adapter is removed; use the built-in "
-                "hermes_proxy handlers",
-                "handlers.l2/evaluation='hermes_proxy' or explicit handlers"
+        if resolved_l2 is None:
+            resolved_l2 = _resolve_handler(
+                handler_specs.get("l2"),
+                "l2",
+                allow_offline=allow_offline_handlers,
             )
-        if "hermes_proxy" in handler_specs.values() and (
-            resolved_l2 is not None or resolved_evaluation is not None
-        ):
-            raise InvalidRequestError(
-                "do not mix explicit handler objects with the built-in "
-                "hermes_proxy handler; use one or the other",
-                "handlers.l2/evaluation='hermes_proxy' or explicit handlers"
+        if resolved_evaluation is None:
+            resolved_evaluation = _resolve_handler(
+                handler_specs.get("evaluation"),
+                "evaluation",
+                allow_offline=allow_offline_handlers,
             )
-        using_proxy = (
-            set(handler_specs) == {"l2", "evaluation"}
-            and all(value == "hermes_proxy" for value in handler_specs.values())
-        )
-        if using_proxy:
-            try:
-                hermes_config = load_hermes_proxy_config()
-                proxy_context = managed_hermes_proxy(hermes_config.base_url)
-                assert proxy_context is not None
-                endpoint = proxy_context.__enter__()
-                if endpoint != hermes_config.base_url:
-                    hermes_config = replace(hermes_config, base_url=endpoint)
-            except Exception:
-                if proxy_context is not None:
-                    try:
-                        proxy_context.__exit__(None, None, None)
-                    except Exception:
-                        pass
-                proxy_context = None
-                raise
-            if set(handler_specs) != {"l2", "evaluation"}:
-                raise InvalidRequestError(
-                    "handlers.l2 and handlers.evaluation are required together"
-                )
-            if handler_specs != {
-                "l2": "hermes_proxy",
-                "evaluation": "hermes_proxy",
-            }:
-                raise InvalidRequestError(
-                    "the built-in Hermes proxy adapter requires both "
-                    "handlers.l2 and handlers.evaluation to be 'hermes_proxy'"
-                )
-            context = build_proxy_handler_context(
-                config=hermes_config,
-                manifest=normalized["manifest"],
-                candidate=normalized["candidate"],
-                preferences=normalized["preferences"],
-            )
-            if resolved_l2 is None:
-                resolved_l2 = build_hermes_proxy_l2_handler(context)
-            if resolved_evaluation is None:
-                resolved_evaluation = build_hermes_proxy_evaluation_handler(context)
-        else:
-            if resolved_l2 is None:
-                resolved_l2 = _resolve_handler(
-                    handler_specs.get("l2"),
-                    "l2",
-                    allow_offline=allow_offline_handlers,
-                )
-            if resolved_evaluation is None:
-                resolved_evaluation = _resolve_handler(
-                    handler_specs.get("evaluation"),
-                    "evaluation",
-                    allow_offline=allow_offline_handlers,
-                )
 
         if allow_offline_handlers:
             resolved_l2 = resolved_l2 or _default_l2_handler
@@ -1643,7 +1481,6 @@ def _run_request_body(
         return output, exit_code
 
     except RunnerError as exc:
-        pipeline_error = exc
         return (
             _error_output(
                 code=exc.code,
@@ -1653,19 +1490,7 @@ def _run_request_body(
             ),
             exc.exit_code,
         )
-    except HermesProxyError as exc:
-        pipeline_error = exc
-        return (
-            _error_output(
-                code="CONFIGURATION_ERROR",
-                message=f"Hermes proxy is unavailable: {exc}",
-                exit_code=EXIT_CONFIGURATION_ERROR,
-                request_id=request_id,
-            ),
-            EXIT_CONFIGURATION_ERROR,
-        )
     except DatabaseError as exc:
-        pipeline_error = exc
         return (
             _error_output(
                 code="CONFIGURATION_ERROR",
@@ -1676,7 +1501,6 @@ def _run_request_body(
             EXIT_CONFIGURATION_ERROR,
         )
     except Exception as exc:  # noqa: BLE001 - boundary must not leak a traceback
-        pipeline_error = exc
         return (
             _error_output(
                 code="INTERNAL_ERROR",
@@ -1693,12 +1517,6 @@ def _run_request_body(
             # must not mask the original runner outcome.
             if not getattr(active_connection, "closed", False):
                 release_run_lock(active_connection, normalized["run_id"])
-        if proxy_context is not None:
-            original = pipeline_error
-            try:
-                proxy_context.__exit__(None, None, None)
-            except BaseException as exc:
-                raise RunnerCleanupError(original, exc, request_id) from exc
         if owns_connection and active_connection is not None:
             if not getattr(active_connection, "closed", False):
                 try:

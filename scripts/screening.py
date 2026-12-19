@@ -196,6 +196,7 @@ class L1Result:
     confidence: str = "High"
     processing_reason: str = ""
     is_current: bool = True
+    id: int | None = None
 
     def __post_init__(self) -> None:
         if self.result not in L1_RESULTS:
@@ -211,6 +212,7 @@ class L1Result:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "id": self.id,
             "opportunity_id": self.opportunity_id,
             "candidate_id": self.candidate_id,
             "policy_id": self.policy_id,
@@ -325,6 +327,7 @@ class L2Result:
     output_hash: str = ""
     processing_reason: str = ""
     is_current: bool = True
+    id: int | None = None
 
     def __post_init__(self) -> None:
         if self.outcome not in L2_OUTCOMES:
@@ -358,6 +361,7 @@ class L2Result:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "id": self.id,
             "opportunity_id": self.opportunity_id,
             "candidate_id": self.candidate_id,
             "policy_id": self.policy_id,
@@ -463,6 +467,7 @@ class ScreeningDecision:
     reason_codes: list[str] = field(default_factory=list)
     confidence: str = "High"
     is_current: bool = True
+    id: int | None = None
 
     def __post_init__(self) -> None:
         if self.final_outcome not in FINAL_OUTCOMES:
@@ -472,6 +477,7 @@ class ScreeningDecision:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "id": self.id,
             "opportunity_id": self.opportunity_id,
             "candidate_id": self.candidate_id,
             "policy_id": self.policy_id,

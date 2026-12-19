@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -62,6 +63,28 @@ def discover_migrations(directory: Path) -> list[tuple[str, Path]]:
 
 def checksum(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _checksum_without_single_trailing_newline(path: Path) -> str:
+    """Hash a migration file after removing one final newline.
+
+    Historical production rows were recorded by an earlier runner that stripped
+    the final newline before hashing. The current files contain that newline.
+    Accept only this exact one-newline difference so ordinary content changes
+    still fail closed.
+    """
+
+    raw = path.read_bytes()
+    normalized = raw[:-1] if raw.endswith(b"\n") else raw
+    return hashlib.sha256(normalized).hexdigest()
+
+
+def checksum_matches(recorded: str, path: Path) -> bool:
+    raw = checksum(path)
+    if hmac.compare_digest(recorded, raw):
+        return True
+    legacy = _checksum_without_single_trailing_newline(path)
+    return hmac.compare_digest(recorded, legacy)
 
 
 def _ensure_schema_migrations(connection: Any) -> None:
@@ -114,7 +137,7 @@ def check(
         version
         for version, path in migrations
         if version in applied
-        and applied[version]["checksum"] != checksum(path)
+        and not checksum_matches(applied[version]["checksum"], path)
     ]
     known = {version for version, _ in migrations}
     extra = sorted(version for version in applied if version not in known)
@@ -146,7 +169,7 @@ def apply(
         version
         for version, path in migrations
         if version in applied
-        and applied[version]["checksum"] != checksum(path)
+        and not checksum_matches(applied[version]["checksum"], path)
     ]
 
     if extra or changed:
