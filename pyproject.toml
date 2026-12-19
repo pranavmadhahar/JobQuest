@@ -22,10 +22,26 @@ jobquest = "scripts.jobquest_cli:main"
 [tool.uv]
 package = true
 
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "basic"
+# Pyright targets shipped application code. Pytest files intentionally pass
+# malformed/untyped fixtures through runtime validators and use dynamic fakes;
+# pytest is their executable validation, not a target for production typing.
+include = ["scripts", "plugins/hermes"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+]
+
 [tool.setuptools.packages.find]
-include = ["scripts*"]
-namespaces = true
+include = ["scripts*", "plugins.hermes"]
+
+[tool.setuptools.package-data]
+"plugins.hermes" = ["plugin.yaml"]
