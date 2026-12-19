@@ -72,10 +72,11 @@ Project token scope: the project-owned Google Workspace configuration requests o
 The supported manual workflow uses an authorization code copied from the OAuth
 callback, not a background local server:
 
-1. Configure a Web application OAuth client with redirect URI
-   `http://localhost:1` and the Sheets scope in Google Cloud.
-2. Prepare the authorization URL with the project config. The URL uses
-   `access_type=offline`, `prompt=consent`, and `include_granted_scopes=true`.
+1. Reuse the existing OAuth client if it is active and matches the project token. Do not create a replacement client or change the redirect URI as the first response. Only for first-time setup or a disabled/incompatible client, configure a Web application client with redirect URI `http://localhost:1` and the Sheets scope in Google Cloud.
+2. Prepare the authorization URL with the project config using
+   `access_type=offline` and `prompt=consent`; do not set
+   `include_granted_scopes=true`, so only the project's explicitly configured
+   Sheets scope is requested and earlier broader grants are not re-added.
 3. Open the URL and complete consent. Google redirects to
    `http://localhost:1/?code=...` (the browser may show a connection error if
    nothing is listening; that is expected for manual copy). Copy the `code`
