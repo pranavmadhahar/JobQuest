@@ -227,7 +227,7 @@ def start_actor_run(
     daily_run_limit: int = DEFAULT_DAILY_RUN_LIMIT,
     base_url: str = DEFAULT_BASE_URL,
     timeout: int = DEFAULT_TIMEOUT,
-    quota_state_path: Path = DEFAULT_STATE_PATH,
+    quota_state_path: str | Path = DEFAULT_STATE_PATH,
 ) -> dict:
     """Start one Actor run subject to the local daily run quota."""
 
@@ -261,6 +261,12 @@ def start_actor_run(
         return build_blocked_result(
             "configuration_error",
             str(exc),
+        )
+
+    if not callable(transport):
+        return build_blocked_result(
+            "configuration_error",
+            "An explicit HTTP transport is required",
         )
 
     credential_scope = fingerprint_secret(token)
@@ -305,7 +311,7 @@ def start_actor_run(
 def get_actor_run(
     *,
     run_id: str,
-    token: str,
+    token: str | None,
     transport: Callable | None,
     base_url: str = DEFAULT_BASE_URL,
     timeout: int = DEFAULT_TIMEOUT,
@@ -328,6 +334,17 @@ def get_actor_run(
             str(exc),
         )
 
+    if not isinstance(token, str) or not token.strip():
+        return build_blocked_result(
+            "configuration_error",
+            "Apify API token is not configured",
+        )
+    if not callable(transport):
+        return build_blocked_result(
+            "configuration_error",
+            "An explicit HTTP transport is required",
+        )
+
     encoded_run_id = quote(run_id, safe="")
 
     url = build_api_url(
@@ -348,7 +365,7 @@ def get_actor_run(
 def get_dataset_items(
     *,
     dataset_id: str,
-    token: str,
+    token: str | None,
     transport: Callable | None,
     limit: int = 100,
     offset: int = 0,
@@ -372,6 +389,17 @@ def get_dataset_items(
         return build_blocked_result(
             "configuration_error",
             str(exc),
+        )
+
+    if not isinstance(token, str) or not token.strip():
+        return build_blocked_result(
+            "configuration_error",
+            "Apify API token is not configured",
+        )
+    if not callable(transport):
+        return build_blocked_result(
+            "configuration_error",
+            "An explicit HTTP transport is required",
         )
 
     if (

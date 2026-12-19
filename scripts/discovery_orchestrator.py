@@ -47,6 +47,20 @@ def _collect_actor(
     run_id = metadata.get("run_id")
     dataset_id = metadata.get("dataset_id")
 
+    if not isinstance(run_id, str) or not run_id.strip():
+        return {
+            "task_id": task.get("task_id"),
+            "source_id": source_id,
+            "status": "blocked",
+            "records": [],
+            "metadata": {},
+            "error": {
+                "category": "invalid_task_state",
+                "message": "Apify task metadata is missing a valid run_id",
+                "retryable": False,
+            },
+        }
+
     if source_id == "naukri":
         return naukri_adapter.collect_run(
             run_id,

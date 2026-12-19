@@ -330,6 +330,19 @@ def execute_task(
             str(exc),
         )
 
+    if not isinstance(api_key, str) or not api_key.strip():
+        return build_error_result(
+            result,
+            "configuration_error",
+            "Jooble API key is not configured",
+        )
+    if not callable(transport):
+        return build_error_result(
+            result,
+            "configuration_error",
+            "An explicit HTTP transport is required",
+        )
+
     page = (
         1
         if task["action"] == "search"

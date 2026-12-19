@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Callable
 
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -141,7 +142,7 @@ def request_json(
     url: str,
     payload: dict | None,
     timeout: int,
-    transport,
+    transport: Callable[..., tuple[int, dict, bytes]],
     method: str = "GET",
     headers: dict | None = None,
     success_statuses: tuple = (200,),

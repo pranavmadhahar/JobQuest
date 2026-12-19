@@ -122,7 +122,7 @@ def reserve_quota(
     provider: str,
     scope: str,
     daily_limit: int,
-    state_path: Path = DEFAULT_STATE_PATH,
+    state_path: str | Path = DEFAULT_STATE_PATH,
     clock: Callable | None = None,
 ) -> dict:
     """Reserve one request against a provider's daily quota.

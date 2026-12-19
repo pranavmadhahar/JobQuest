@@ -10,6 +10,7 @@ adapter with credentials and an HTTP transport.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from scripts.apify_client import (
@@ -615,7 +616,7 @@ def execute_task(
     only_new_jobs: bool = False,
     timeout: int = DEFAULT_TIMEOUT,
     daily_run_limit: int = DEFAULT_DAILY_RUN_LIMIT,
-    state_path: str = DEFAULT_STATE_PATH,
+    state_path: str | Path = DEFAULT_STATE_PATH,
 ) -> dict[str, Any]:
     """Start one Naukri Actor run.
 
@@ -627,7 +628,7 @@ def execute_task(
 
     validated_task, task_error = validate_task(task)
 
-    if task_error is not None:
+    if validated_task is None or task_error is not None:
         return build_result(
             task_id=task.get("task_id") if isinstance(task, dict) else None,
             status="failed",
@@ -681,6 +682,17 @@ def execute_task(
             error={
                 "category": "configuration_error",
                 "message": str(exc),
+                "retryable": False,
+            },
+        )
+
+    if not isinstance(resolved_token, str) or not resolved_token.strip():
+        return build_result(
+            task_id=validated_task["task_id"],
+            status="failed",
+            error={
+                "category": "configuration_error",
+                "message": "Apify API token is not configured",
                 "retryable": False,
             },
         )

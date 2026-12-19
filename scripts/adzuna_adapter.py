@@ -373,6 +373,13 @@ def execute_task(
             str(exc),
         )
 
+    if not callable(transport):
+        return build_error_result(
+            result,
+            "configuration_error",
+            "An explicit HTTP transport is required",
+        )
+
     page = (
         1
         if task["action"] == "search"
