@@ -26,7 +26,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import stat
+import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.policy import default as email_policy
 from pathlib import Path
@@ -272,7 +275,129 @@ def load_gmail_token(
             "Gmail OAuth token at "
             f"{path} is missing required scope(s): {', '.join(missing)}"
         )
+    if not nested.get("expiry") and nested.get("expires_in") is not None:
+        try:
+            lifetime = int(nested["expires_in"])
+        except (TypeError, ValueError) as exc:
+            raise GmailConfigError(
+                "Gmail token expires_in is not a valid integer"
+            ) from exc
+        if lifetime <= 0:
+            raise GmailConfigError("Gmail token expires_in must be positive")
+        issued_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        nested["expiry"] = (issued_at + timedelta(seconds=lifetime)).isoformat()
     return nested
+
+
+def _gmail_token_expiry(token_data: Mapping[str, Any]) -> datetime | None:
+    """Return token expiry as naive UTC, supporting expiry and expires_in.
+
+    The project token format uses ``expires_in`` (relative seconds) in some
+    installations and ``expiry`` (absolute timestamp) in others.  Treating a
+    missing absolute expiry as non-expired caused stale access tokens to be
+    used without refresh.
+    """
+
+    expiry = token_data.get("expiry")
+    if expiry:
+        if isinstance(expiry, str):
+            try:
+                parsed = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise GmailConfigError(
+                    f"Gmail token expiry is not a valid ISO timestamp: {expiry}"
+                ) from exc
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        if isinstance(expiry, datetime):
+            if expiry.tzinfo is None:
+                return expiry
+            return expiry.astimezone(timezone.utc).replace(tzinfo=None)
+        raise GmailConfigError("Gmail token expiry is not a valid ISO timestamp")
+
+    expires_in = token_data.get("expires_in")
+    if expires_in is not None:
+        try:
+            seconds = int(expires_in)
+        except (TypeError, ValueError) as exc:
+            raise GmailConfigError(
+                f"Gmail token expires_in is not a valid integer: {expires_in!r}"
+            ) from exc
+        if seconds <= 0:
+            raise GmailConfigError("Gmail token expires_in must be positive")
+        return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=seconds)
+
+    return None
+
+
+def _write_private_json(path: Path, data: Mapping[str, Any]) -> None:
+    """Atomically replace a private token file with mode 0600."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=".gmail-token-",
+        dir=str(path.parent),
+        text=True,
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def save_gmail_token(
+    config: GmailTokenConfig,
+    credentials: Any,
+    token_path: str | Path | None = None,
+) -> Path:
+    """Persist refreshed Gmail credentials privately without a client secret."""
+
+    path = _resolve_path(token_path) if token_path is not None else config.token_file
+    expiry = getattr(credentials, "expiry", None)
+    data: dict[str, Any] = {
+        "type": "authorized_user",
+        "client_id": config.client_id,
+        "refresh_token": getattr(credentials, "refresh_token", None),
+        "access_token": getattr(credentials, "token", None),
+        "token_uri": getattr(credentials, "token_uri", None)
+        or GOOGLE_OAUTH_TOKEN_URI,
+        "scopes": list(
+            getattr(credentials, "granted_scopes", None)
+            or getattr(credentials, "scopes", None)
+            or config.scopes
+        ),
+        "token_type": "Bearer",
+    }
+    if expiry is not None:
+        if isinstance(expiry, str):
+            expiry_dt = _gmail_token_expiry({"expiry": expiry})
+            if expiry_dt is None:
+                raise GmailConfigError("Gmail token expiry is not a valid ISO timestamp")
+        else:
+            expiry_dt = (
+                expiry.replace(tzinfo=None)
+                if expiry.tzinfo is None
+                else expiry.astimezone(timezone.utc).replace(tzinfo=None)
+            )
+        data["expiry"] = expiry_dt.replace(tzinfo=timezone.utc).isoformat()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        data["expires_in"] = max(0, int((expiry_dt - now).total_seconds()))
+    else:
+        data["expiry"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        data["expires_in"] = 3600
+    _write_private_json(path, data)
+    return path
 
 
 def build_gmail_credentials(
@@ -297,19 +422,7 @@ def build_gmail_credentials(
             "Gmail extra (google-auth, google-api-python-client)"
         ) from exc
 
-    expiry = token_data.get("expiry")
-    if isinstance(expiry, str):
-        from datetime import datetime, timezone
-
-        try:
-            parsed = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise GmailConfigError(
-                f"Gmail token expiry is not a valid ISO timestamp: {expiry}"
-            ) from exc
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        expiry = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    expiry = _gmail_token_expiry(token_data)
 
     credentials = Credentials(
         token=token_data.get("access_token"),
@@ -415,6 +528,20 @@ class GmailApiSender:
         refresher: Callable[[Any], None] | None = None,
     ) -> "GmailApiSender":
         token_data = load_gmail_token(config, token_path=token_path)
+        if refresh and refresher is None:
+            resolved_path = (
+                _resolve_path(token_path)
+                if token_path is not None
+                else config.token_file
+            )
+
+            def auto_refresher(credentials: Any) -> None:
+                from google.auth.transport.requests import Request
+
+                credentials.refresh(Request())
+                save_gmail_token(config, credentials, token_path=resolved_path)
+
+            refresher = auto_refresher
         credentials = build_gmail_credentials(
             config,
             token_data,

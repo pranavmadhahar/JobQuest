@@ -33,7 +33,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -150,7 +150,7 @@ TRACKER_DATA_RANGE = "A1:AF"
 RUN_DATA_RANGE = "A1:X"
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     """Raise a standard exception for predictable user-facing failures."""
     raise RuntimeError(message)
 

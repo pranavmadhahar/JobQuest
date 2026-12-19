@@ -16,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -44,10 +45,14 @@ def fake_response(status=404, reason="Not Found"):
     )
 
 
+class FakeAPIError(RuntimeError):
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(f"HTTP {status} {reason}")
+        self.resp = fake_response(status, reason)
+
+
 def fake_api_error(status=404, reason="Not Found"):
-    error = RuntimeError(f"HTTP {status} {reason}")
-    error.resp = fake_response(status, reason)
-    return error
+    return FakeAPIError(status, reason)
 
 
 def fake_spreadsheets(
@@ -473,7 +478,8 @@ def fake_tracker_service(
             }
         )
 
-    def batch_update(spreadsheetId=None, body=None):
+    def batch_update(spreadsheetId=None, body: dict[str, Any] | None = None):
+        body = body if isinstance(body, dict) else {}
         state["batch_updates"].append(body)
 
         if state["fail_batch_update"]:
@@ -492,7 +498,7 @@ def fake_tracker_service(
         state["last_create_body"] = body
         return fake_request({"spreadsheetId": "created-test-id"})
 
-    def values_get(spreadsheetId=None, range=""):
+    def values_get(spreadsheetId=None, range: str = ""):
         sheet, start_row, _, _, end_row = parse_sheet_range(range)
         rows = get_rows(sheet)
 
@@ -513,10 +519,13 @@ def fake_tracker_service(
 
     def values_update(
         spreadsheetId=None,
-        range=None,
+        range: str | None = None,
         valueInputOption=None,
-        body=None,
+        body: dict[str, Any] | None = None,
     ):
+        if not isinstance(range, str):
+            raise ValueError("range must be a string")
+        body = body if isinstance(body, dict) else {}
         sheet, start_row, start_col, end_col, _ = parse_sheet_range(range)
         rows = get_rows(sheet)
         width = end_col - start_col + 1
@@ -543,11 +552,14 @@ def fake_tracker_service(
 
     def values_append(
         spreadsheetId=None,
-        range=None,
+        range: str | None = None,
         valueInputOption=None,
         insertDataOption=None,
-        body=None,
+        body: dict[str, Any] | None = None,
     ):
+        if not isinstance(range, str):
+            raise ValueError("range must be a string")
+        body = body if isinstance(body, dict) else {}
         sheet, _, _, _, _ = parse_sheet_range(range)
         rows = get_rows(sheet)
 

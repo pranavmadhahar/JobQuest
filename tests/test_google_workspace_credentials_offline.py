@@ -554,7 +554,6 @@ def test_manual_authorization_uses_web_client_and_localhost_redirect(
     assert flow.authorization_kwargs == {
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
     }
 
 

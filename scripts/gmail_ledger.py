@@ -186,7 +186,7 @@ class GmailLedger:
         if entries is None:
             entries = self.read()
         matches = [entry for entry in entries if str(entry.get("run_id")) == run_id]
-        return matches[-1] if matches else None
+        return dict(matches[-1]) if matches else None
 
     def disabled(self, entries: Sequence[Mapping[str, Any]] | None = None) -> bool:
         if entries is None:

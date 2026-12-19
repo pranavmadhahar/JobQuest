@@ -537,7 +537,6 @@ def prepare_manual_authorization(
     kwargs: dict[str, Any] = {
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
     }
     if state is not None:
         kwargs["state"] = state
