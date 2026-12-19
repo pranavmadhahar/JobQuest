@@ -252,6 +252,12 @@ def _default_l2_handler(
             "exclusion_rule_id": opportunity.get("l2_exclusion_rule_id", ""),
             "exclusion_reason_codes": opportunity.get("l2_reason_codes", []),
             "evidence": opportunity.get("l2_evidence") or {"basis": "offline_fixture"},
+            "processing_reason": opportunity.get("l2_processing_reason", ""),
+            "missing_information": opportunity.get("l2_missing_information", []),
+            "retryable": bool(opportunity.get("l2_retryable", False)),
+            "review_required": bool(
+                opportunity.get("l2_review_required", False)
+            ),
         }
     return {
         "outcome": "RETAIN",
@@ -1297,6 +1303,12 @@ def _run_pipeline_impl(
             "l2_exclusion_rule_id": raw.get("l2_exclusion_rule_id", ""),
             "l2_reason_codes": raw.get("l2_reason_codes", []),
             "l2_evidence": raw.get("l2_evidence"),
+            "l2_processing_reason": raw.get("l2_processing_reason", ""),
+            "l2_missing_information": raw.get("l2_missing_information", []),
+            "l2_retryable": bool(raw.get("l2_retryable", False)),
+            "l2_review_required": bool(
+                raw.get("l2_review_required", False)
+            ),
             "first_seen_at": raw.get("first_seen_at", ""),
             "last_seen_at": raw.get("last_seen_at", ""),
         }
@@ -1342,7 +1354,8 @@ def _run_pipeline_impl(
     retain_missing_final: list[str] = []
     preliminary_pending: list[str] = []
     l1_not_evaluated_count = 0
-    hard_excluded_count = 0
+    l1_review_required_count = 0
+    l2_pending_count = 0
     mandatory_pending = False
     mandatory_failed = False
     opportunity_states: dict[str, dict[str, Any]] = {}
@@ -1381,7 +1394,12 @@ def _run_pipeline_impl(
         l1_not_evaluated_count = int(
             restored_coverage.get("l1_not_evaluated_count") or 0
         )
-        hard_excluded_count = int(restored_coverage.get("hard_excluded_count") or 0)
+        l1_review_required_count = int(
+            restored_coverage.get("l1_review_required_count") or 0
+        )
+        l2_pending_count = int(
+            restored_coverage.get("l2_pending_count") or 0
+        )
         mandatory_pending = bool(
             restored_coverage.get("mandatory_work_pending")
         )
@@ -1516,12 +1534,42 @@ def _run_pipeline_impl(
         _persist_submission_attempt()
         return "correction_accepted" if correction_attempt else "accepted"
 
+    def _l1_is_validation_passed(l1: L1Result | None) -> bool:
+        return (
+            l1 is not None
+            and l1.result == "PASSED"
+            and not l1.review_required
+        )
+
+
+    def _l2_is_terminal_exclude(l2: L2Result | None) -> bool:
+        return (
+            l2 is not None
+            and l2.outcome == "EXCLUDE"
+            and not l2.review_required
+            and not l2.retryable
+            and bool(l2.exclusion_rule_id)
+            and bool(l2.exclusion_reason_codes)
+            and bool(l2.evidence)
+        )
+
+
+    def _l2_is_terminal_defer(l2: L2Result | None) -> bool:
+        return (
+            l2 is not None
+            and l2.outcome == "DEFER"
+            and not l2.review_required
+            and not l2.retryable
+            and bool(l2.processing_reason)
+            and bool(l2.evidence)
+            and bool(l2.missing_information)
+        )
+
+
     for opportunity in opportunities:
         opportunity_id = opportunity["opportunity_id"]
 
         prior_state = opportunity_states.get(opportunity_id) or {}
-        if prior_state.get("decision") in {"EXCLUDE", "DEFER"}:
-            continue
         if prior_state.get("finalized") is True:
             # A finalized opportunity is immutable. Validate any submitted
             # final against the ledger before skipping so a second correction
@@ -1540,6 +1588,30 @@ def _run_pipeline_impl(
                 )
             continue
 
+        prior_decision = prior_state.get("decision")
+        if prior_decision == "EXCLUDE":
+            current_l1 = screening.current_l1(
+                opportunity_id, candidate_id, policy_id
+            )
+            current_l2 = screening.current_l2(
+                opportunity_id, candidate_id, policy_id
+            )
+            if _l1_is_validation_passed(
+                current_l1
+            ) and _l2_is_terminal_exclude(current_l2):
+                continue
+        elif prior_decision == "DEFER":
+            current_l1 = screening.current_l1(
+                opportunity_id, candidate_id, policy_id
+            )
+            current_l2 = screening.current_l2(
+                opportunity_id, candidate_id, policy_id
+            )
+            if _l1_is_validation_passed(
+                current_l1
+            ) and _l2_is_terminal_defer(current_l2):
+                continue
+
         l1 = evaluate_l1(
             opportunity,
             rules,
@@ -1551,7 +1623,10 @@ def _run_pipeline_impl(
             missing_l1.append(opportunity_id)
             l1_not_evaluated_count += 1
         elif l1.result == "HARD_EXCLUDED":
-            hard_excluded_count += 1
+            # Legacy L1 hard exclusion is review-only, never a terminal
+            # decision and never a reason to skip L2 on a new run.
+            missing_l1.append(opportunity_id)
+            l1_review_required_count += 1
 
         l2: L2Result | None = None
         if l1.result == "PASSED":
@@ -1751,9 +1826,20 @@ def _run_pipeline_impl(
                     l1_not_evaluated_count += 1
                     mandatory_pending = True
 
-        if l1.result == "PASSED" and l2 is None:
-            if opportunity_id not in missing_l2:
-                missing_l2.append(opportunity_id)
+        if l1.result == "PASSED":
+            l2_pending = (
+                l2 is None
+                or l2.outcome == "NOT_EVALUATED"
+                or (
+                    l2.outcome in {"EXCLUDE", "DEFER"}
+                    and (l2.review_required or l2.retryable)
+                )
+            )
+            if l2_pending:
+                if opportunity_id not in missing_l2:
+                    missing_l2.append(opportunity_id)
+                if l2 is not None:
+                    l2_pending_count += 1
 
         decision = derive_final_decision(
             l1,
@@ -2216,8 +2302,30 @@ def _run_pipeline_impl(
     for opportunity_id in list(missing_l2):
         state = opportunity_states.get(opportunity_id, {})
         decision = state.get("decision_data") or {}
-        if decision.get("l2_id"):
+        current_l1 = screening.current_l1(
+            opportunity_id, candidate_id, policy_id
+        )
+        current_l2 = screening.current_l2(
+            opportunity_id, candidate_id, policy_id
+        )
+        if not _l1_is_validation_passed(current_l1) or current_l2 is None:
+            continue
+        terminal_decision = str(decision.get("final_outcome") or "")
+        terminal_l2 = (
+            terminal_decision == "EXCLUDE"
+            and _l2_is_terminal_exclude(current_l2)
+        ) or (
+            terminal_decision == "DEFER"
+            and _l2_is_terminal_defer(current_l2)
+        ) or (
+            terminal_decision == "RETAIN"
+            and current_l2.outcome == "RETAIN"
+            and not current_l2.review_required
+            and not current_l2.retryable
+        )
+        if terminal_l2:
             missing_l2.remove(opportunity_id)
+    l2_pending_count = len(missing_l2)
     for opportunity_id in list(missing_decisions):
         state = opportunity_states.get(opportunity_id, {})
         if state.get("decision_data") or state.get("decision"):
@@ -2255,7 +2363,8 @@ def _run_pipeline_impl(
         "missing_l2_for_passed": missing_l2,
         "missing_decisions": missing_decisions,
         "l1_not_evaluated_count": l1_not_evaluated_count,
-        "hard_excluded_count": hard_excluded_count,
+        "l1_review_required_count": l1_review_required_count,
+        "l2_pending_count": l2_pending_count,
         "retain_missing_final_evaluation": retain_missing_final,
         "preliminary_missing_evaluation": list(preliminary_pending),
         "mandatory_work_pending": mandatory_pending,
@@ -2299,7 +2408,8 @@ def _run_pipeline_impl(
         missing_l1=missing_l1,
         missing_l2_for_passed=missing_l2,
         l1_not_evaluated_count=l1_not_evaluated_count,
-        hard_excluded_count=hard_excluded_count,
+        l1_review_required_count=l1_review_required_count,
+        l2_pending_count=l2_pending_count,
         missing_decisions=missing_decisions,
         retain_missing_final_evaluation=retain_missing_final,
         mandatory_work_pending=mandatory_pending,

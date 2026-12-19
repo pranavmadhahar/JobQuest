@@ -195,6 +195,7 @@ class L1Result:
     evidence: dict[str, Any] = field(default_factory=dict)
     confidence: str = "High"
     processing_reason: str = ""
+    review_required: bool = False
     is_current: bool = True
     id: int | None = None
 
@@ -222,6 +223,7 @@ class L1Result:
             "evidence": dict(self.evidence),
             "confidence": self.confidence,
             "processing_reason": self.processing_reason,
+            "review_required": self.review_required,
             "is_current": self.is_current,
         }
 
@@ -271,7 +273,9 @@ def evaluate_l1(
         if matched:
             excluded.append(rule)
 
-    if missing and not excluded:
+    if missing:
+        # L1 is validation-only. Missing inputs never produce a hard exclusion;
+        # they make the opportunity not evaluated and pending L2/review.
         return L1Result(
             opportunity_id=str(opportunity.get("opportunity_id", "")),
             candidate_id=candidate_id,
@@ -280,25 +284,32 @@ def evaluate_l1(
             processing_reason="missing_rule_input:" + ",".join(sorted(set(missing))),
             evidence={
                 "missing_rule_ids": sorted(set(missing)),
+                "matched_hard_rule_ids": sorted(
+                    rule.rule_id for rule in excluded
+                ),
                 "rule_version": rule_version,
             },
         )
 
     if excluded:
+        # A matched hard rule is evidence for L2, not a terminal decision.
+        # L1 must not bypass L2; the model evaluates the actual opportunity.
         rule = excluded[0]
         return L1Result(
             opportunity_id=str(opportunity.get("opportunity_id", "")),
             candidate_id=candidate_id,
             policy_id=policy_id,
-            result="HARD_EXCLUDED",
-            rule_code=rule.reason_code,
+            result="PASSED",
             rule_version=rule_version,
             evidence={
+                "basis": "configured_hard_rule_matched",
+                "hard_rule_matched": True,
                 "rule_id": rule.rule_id,
                 "field": rule.field,
                 "operator": rule.operator,
                 "expected": rule.value,
                 "reason_summary": rule.reason_summary,
+                "matched_hard_rule_ids": [rule.rule_id],
             },
         )
 
@@ -326,6 +337,9 @@ class L2Result:
     input_hash: str = ""
     output_hash: str = ""
     processing_reason: str = ""
+    missing_information: list[str] = field(default_factory=list)
+    retryable: bool = False
+    review_required: bool = False
     is_current: bool = True
     id: int | None = None
 
@@ -374,6 +388,9 @@ class L2Result:
             "input_hash": self.input_hash,
             "output_hash": self.output_hash,
             "processing_reason": self.processing_reason,
+            "missing_information": list(self.missing_information),
+            "retryable": self.retryable,
+            "review_required": self.review_required,
             "is_current": self.is_current,
         }
 
@@ -424,7 +441,30 @@ def validate_l2_payload(
         raise ScreeningError("L2 evidence must be an object")
     evidence = dict(evidence)
 
+    raw_missing = payload.get("missing_information")
+    if raw_missing is None:
+        raw_missing = payload.get("missing_info", [])
+    if isinstance(raw_missing, str):
+        raw_missing = [raw_missing]
+    if not isinstance(raw_missing, (list, tuple)):
+        raise ScreeningError("L2 missing_information must be a list")
+    missing_information = [
+        str(item) for item in raw_missing if str(item).strip()
+    ]
+
+    retryable = payload.get("retryable", False)
+    if not isinstance(retryable, bool):
+        raise ScreeningError("L2 retryable must be a boolean")
+    review_required = payload.get("review_required", False)
+    if not isinstance(review_required, bool):
+        raise ScreeningError("L2 review_required must be a boolean")
+    processing_reason = str(payload.get("processing_reason") or "").strip()
+
     if outcome == "EXCLUDE":
+        if retryable or review_required:
+            raise ScreeningError(
+                "L2 EXCLUDE cannot be retryable or review-only"
+            )
         if not exclusion_rule_id or not codes:
             raise ScreeningError(
                 "L2 EXCLUDE requires exclusion_rule_id and reason codes"
@@ -439,6 +479,21 @@ def validate_l2_payload(
         if not evidence:
             raise ScreeningError("L2 EXCLUDE requires evidence")
 
+    if outcome == "DEFER":
+        if not processing_reason:
+            raise ScreeningError(
+                "L2 DEFER requires processing_reason"
+            )
+        if not evidence:
+            raise ScreeningError("L2 DEFER requires evidence")
+        if not retryable and not missing_information:
+            raise ScreeningError(
+                "L2 DEFER requires missing_information unless retryable"
+            )
+
+    if outcome == "NOT_EVALUATED" and not processing_reason:
+        raise ScreeningError("L2 NOT_EVALUATED requires processing_reason")
+
     return L2Result(
         opportunity_id=str(payload.get("opportunity_id") or l1.opportunity_id),
         candidate_id=str(payload.get("candidate_id") or l1.candidate_id),
@@ -451,7 +506,10 @@ def validate_l2_payload(
         prompt_version=str(payload.get("prompt_version") or ""),
         input_hash=str(payload.get("input_hash") or ""),
         output_hash=str(payload.get("output_hash") or ""),
-        processing_reason=str(payload.get("processing_reason") or ""),
+        processing_reason=processing_reason,
+        missing_information=missing_information,
+        retryable=retryable,
+        review_required=review_required,
     )
 
 
@@ -500,17 +558,6 @@ def derive_final_decision(
 ) -> ScreeningDecision:
     """Derive the single current final screening decision."""
 
-    if l1.result == "HARD_EXCLUDED":
-        return ScreeningDecision(
-            opportunity_id=l1.opportunity_id,
-            candidate_id=l1.candidate_id,
-            policy_id=l1.policy_id,
-            final_outcome="EXCLUDE",
-            l1_id=l1_id,
-            derivation_rule="L1_HARD_EXCLUDED_NO_L2",
-            reason_codes=[l1.rule_code or "HARD_EXCLUDED"],
-        )
-
     if l1.result == "NOT_EVALUATED":
         return ScreeningDecision(
             opportunity_id=l1.opportunity_id,
@@ -520,6 +567,19 @@ def derive_final_decision(
             l1_id=l1_id,
             derivation_rule="L1_NOT_EVALUATED_NO_L2",
             reason_codes=[l1.processing_reason or "L1_NOT_EVALUATED"],
+        )
+
+    if l1.result == "HARD_EXCLUDED" and l2 is None:
+        # A legacy L1 hard exclusion is a review marker, not a terminal
+        # decision. It must not be reported as an L2-based exclusion.
+        return ScreeningDecision(
+            opportunity_id=l1.opportunity_id,
+            candidate_id=l1.candidate_id,
+            policy_id=l1.policy_id,
+            final_outcome="NOT_EVALUATED",
+            l1_id=l1_id,
+            derivation_rule="L1_HARD_EXCLUDED_REVIEW_REQUIRED",
+            reason_codes=["LEGACY_L1_HARD_EXCLUDED_REVIEW_REQUIRED"],
         )
 
     if l2 is None:
@@ -536,15 +596,51 @@ def derive_final_decision(
     if l2.outcome == "RETAIN":
         outcome = "RETAIN"
         rule = "L2_RETAIN"
+        reason_codes: list[str] = []
     elif l2.outcome == "EXCLUDE":
-        outcome = "EXCLUDE"
-        rule = "L2_EXCLUDE"
+        if (
+            l2.review_required
+            or l2.retryable
+            or not l2.exclusion_rule_id
+            or not l2.exclusion_reason_codes
+            or not l2.evidence
+        ):
+            outcome = "NOT_EVALUATED"
+            rule = "L2_EXCLUDE_REVIEW_REQUIRED"
+            reason_codes = [
+                l2.processing_reason or "L2_EXCLUDE_REVIEW_REQUIRED"
+            ]
+        else:
+            outcome = "EXCLUDE"
+            rule = "L2_EXCLUDE"
+            reason_codes = list(l2.exclusion_reason_codes)
     elif l2.outcome == "DEFER":
-        outcome = "DEFER"
-        rule = "L2_DEFER"
+        if (
+            l2.review_required
+            or not l2.processing_reason
+            or not l2.evidence
+        ):
+            outcome = "NOT_EVALUATED"
+            rule = "L2_DEFER_REVIEW_REQUIRED"
+            reason_codes = [
+                l2.processing_reason or "L2_DEFER_REVIEW_REQUIRED"
+            ]
+        elif l2.retryable:
+            outcome = "NOT_EVALUATED"
+            rule = "L2_DEFER_RETRYABLE"
+            reason_codes = [l2.processing_reason]
+        elif not l2.missing_information:
+            outcome = "NOT_EVALUATED"
+            rule = "L2_DEFER_MISSING_INFORMATION"
+            reason_codes = [l2.processing_reason]
+        else:
+            outcome = "DEFER"
+            rule = "L2_DEFER"
+            reason_codes = [l2.processing_reason, *l2.missing_information]
     else:
         outcome = "NOT_EVALUATED"
         rule = "L2_NOT_EVALUATED"
+        reason_codes = [l2.processing_reason or "L2_NOT_EVALUATED"]
 
     return ScreeningDecision(
         opportunity_id=l1.opportunity_id,
@@ -554,9 +650,7 @@ def derive_final_decision(
         l1_id=l1_id,
         l2_id=l2_id,
         derivation_rule=rule,
-        reason_codes=list(l2.exclusion_reason_codes)
-        if l2.outcome == "EXCLUDE"
-        else [l2.processing_reason] if l2.outcome == "NOT_EVALUATED" and l2.processing_reason else [],
+        reason_codes=reason_codes,
         confidence="High",
     )
 

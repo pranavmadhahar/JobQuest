@@ -131,7 +131,7 @@ def test_check_on_missing_schema_migrations_does_not_create() -> None:
     assert connection.created_schema_migrations == 0
 
 
-def test_fresh_install_applies_0001_to_0005() -> None:
+def test_fresh_install_applies_0001_to_0006() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
 
@@ -142,6 +142,7 @@ def test_fresh_install_applies_0001_to_0005() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -149,6 +150,7 @@ def test_fresh_install_applies_0001_to_0005() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     }
     assert connection.applied["0002"]["checksum"] == checksum(
         MIGRATIONS / "0002_linked_opportunity_fk.sql"
@@ -173,6 +175,7 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -180,6 +183,7 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     }
 
 
@@ -206,6 +210,7 @@ def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     ]
 
 
@@ -377,6 +382,7 @@ def test_apply_fails_closed_on_changed_applied_checksum() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     ]
     finally:
         tampered.unlink(missing_ok=True)
@@ -395,6 +401,7 @@ def test_apply_fails_closed_on_extra_applied_version() -> None:
         "0003",
         "0004",
         "0005",
+        "0006",
     ]
 
 

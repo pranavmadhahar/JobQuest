@@ -236,6 +236,14 @@ def compute_ingest_key(
     return f"content:{source_id.casefold()}:{digest}"
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "y"}
+    return bool(value)
+
+
 def _list_or_text(value: Any) -> list[str]:
     if value is None:
         return []
@@ -351,6 +359,16 @@ def normalize_raw_listing(
             _pick(raw, "l2_reason_codes", "l2_reason_code")
         ),
         "l2_evidence": raw.get("l2_evidence") or raw.get("l2_evidence_dict"),
+        "l2_processing_reason": normalize_text(
+            _pick(raw, "l2_processing_reason", "l2_processing_reason_code")
+        ),
+        "l2_missing_information": _list_or_text(
+            _pick(raw, "l2_missing_information", "l2_missing_info")
+        ),
+        "l2_retryable": _as_bool(raw.get("l2_retryable")),
+        "l2_review_required": _as_bool(
+            raw.get("l2_review_required", raw.get("l2_review_required_flag"))
+        ),
         "provider_metadata": {
             key: value
             for key, value in raw.items()

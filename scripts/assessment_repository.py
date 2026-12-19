@@ -974,8 +974,8 @@ class PostgresAssessmentRepository:
             "INSERT INTO screening_l1_results "
             "(opportunity_id, candidate_id, policy_id, result, rule_code, "
             "rule_version, evidence, confidence, processing_reason, "
-            "is_current, superseded_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s) "
+            "review_required, is_current, superseded_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s) "
             "RETURNING l1_id",
             (
                 result.opportunity_id,
@@ -987,6 +987,7 @@ class PostgresAssessmentRepository:
                 _json(result.evidence),
                 result.confidence or None,
                 result.processing_reason or None,
+                result.review_required,
             ),
         )
         result.id = new_id
@@ -1000,9 +1001,11 @@ class PostgresAssessmentRepository:
             "INSERT INTO screening_l2_results "
             "(opportunity_id, candidate_id, policy_id, stage_outcome, "
             "exclusion_rule_id, exclusion_reason_codes, evidence, model, "
-            "prompt_version, input_hash, output_hash, is_current, superseded_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s::text[], %s::jsonb, %s, %s, %s, "
-            "%s, %s, %s) "
+            "prompt_version, input_hash, output_hash, processing_reason, "
+            "missing_information, retryable, review_required, is_current, "
+            "superseded_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s::text[], %s::jsonb, %s, %s, "
+            "%s, %s, %s, %s::jsonb, %s, %s, %s, %s) "
             "RETURNING l2_id",
             (
                 result.opportunity_id,
@@ -1016,6 +1019,10 @@ class PostgresAssessmentRepository:
                 result.prompt_version or None,
                 result.input_hash or None,
                 result.output_hash or None,
+                result.processing_reason or None,
+                _json(result.missing_information),
+                result.retryable,
+                result.review_required,
             ),
         )
         result.id = new_id

@@ -15,6 +15,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from scripts.assessment_repository import InMemoryAssessmentRepository
 from scripts.evaluation import (
     EvaluationError,
     build_evaluation_record,
@@ -489,7 +490,24 @@ def test_invalid_raw_listing_is_visible_in_coverage_and_blocks_completion() -> N
     assert len(result.tracker_rows) == 1
 
 
-def test_pipeline_hard_exclusion_has_no_l2_or_evaluation() -> None:
+def test_pipeline_hard_rule_match_does_not_bypass_l2() -> None:
+    l2_calls: list[tuple[str, str, bool]] = []
+
+    def l2_handler(
+        opportunity: object, l1: object
+    ) -> dict[str, object]:
+        l2_calls.append(
+            (
+                str(opportunity["job_title"]),  # type: ignore[index]
+                str(l1.result),  # type: ignore[attr-defined]
+                bool(l1.evidence.get("hard_rule_matched")),  # type: ignore[attr-defined]
+            )
+        )
+        return {
+            "outcome": "RETAIN",
+            "evidence": {"basis": "offline_test"},
+        }
+
     rules = [
         {
             "rule_id": "internship",
@@ -497,7 +515,7 @@ def test_pipeline_hard_exclusion_has_no_l2_or_evaluation() -> None:
             "operator": "equals",
             "value": "Internship",
             "reason_code": "internship",
-            "reason_summary": "Internship is excluded",
+            "reason_summary": "Internship is flagged for L2 review",
         }
     ]
     internship = dict(_strong_raw("2"))
@@ -510,22 +528,31 @@ def test_pipeline_hard_exclusion_has_no_l2_or_evaluation() -> None:
         preferences={},
         manifest="references/manifest.yaml",
         l1_rules=rules,
+        l2_handler=l2_handler,
         allow_offline_handlers=True,
         dependencies=PipelineDependencies(
             default_verification_attempts=_verification_attempts(),
             default_research={"basis": "offline_fixture"},
         ),
     )
+
     assert result.status == "Completed"
-    assert result.counts["screening"]["exclude"] == 1
-    assert result.coverage["hard_excluded_count"] == 1
-    assert all(
-        item["stage"] != "FINAL"
-        or item["opportunity_id"] != next(
-            row[0] for row in result.tracker_rows if row[1] == "Intern"
-        )
+    assert len(l2_calls) == 2
+    assert all(call[1] == "PASSED" for call in l2_calls)
+    assert any(call[2] is True for call in l2_calls)
+
+    intern_row = next(
+        row for row in result.tracker_rows if row[1] == "Intern"
+    )
+    assert intern_row[23] == "Retain"
+    assert any(
+        item.get("opportunity_id") == intern_row[0]
+        and item.get("stage") == "FINAL"
+        and item.get("finalization_status") == "FINALIZED"
         for item in result.evaluations
     )
+    assert result.counts["screening"]["exclude"] == 0
+    assert result.coverage["l1_review_required_count"] == 0
 
 
 def test_sheets_v2_update_preserves_protected_columns_and_url() -> None:
@@ -735,12 +762,17 @@ def test_pipeline_unconfigured_gmail_records_disabled() -> None:
     assert result.run_row[17] == "Disabled"
 
 
-def _l2_raw(outcome: str, **overrides: object) -> dict[str, object]:
-    raw = _strong_raw()
+def _l2_raw(outcome: str, *, job_id: str = "1", **overrides: object) -> dict[str, object]:
+    raw = _strong_raw(job_id)
     raw["l2_outcome"] = outcome
     if outcome == "EXCLUDE":
         raw["l2_exclusion_rule_id"] = "ctx-1"
         raw["l2_reason_codes"] = ["MISSING_MANDATORY_LICENCE"]
+        raw["l2_evidence"] = {"basis": "offline_fixture"}
+    if outcome == "DEFER":
+        raw["l2_processing_reason"] = "MISSING_CONTEXT"
+        raw["l2_missing_information"] = ["company", "responsibilities"]
+        raw["l2_retryable"] = False
         raw["l2_evidence"] = {"basis": "offline_fixture"}
     raw.update(overrides)
     return raw
@@ -957,7 +989,12 @@ def test_run_pipeline_default_uses_json_persistence(tmp_path: Path, monkeypatch)
 
     def l2_handler(opportunity: object, l1: object) -> dict[str, object]:
         calls["l2"] += 1
-        return {"outcome": "DEFER", "evidence": {"basis": "test"}}
+        return {
+            "outcome": "DEFER",
+            "evidence": {"basis": "test"},
+            "processing_reason": "MISSING_CONTEXT",
+            "missing_information": ["company"],
+        }
 
     kwargs = dict(
         run_id="run-default-json",
@@ -1071,15 +1108,117 @@ def test_pipeline_exclude_completed_screening() -> None:
     assert result.tracker_rows[0][29] == "Not Established"
 
 
-def test_pipeline_defer_completed_screening() -> None:
+def test_pipeline_mixed_exclude_defer_and_retain_outcomes() -> None:
+    assessments = InMemoryAssessmentRepository()
     result = _pipeline(
-        raw_listings=[_l2_raw("DEFER")],
-        dependencies=_pipeline_dependencies(),
+        run_id="run-mixed-screening",
+        raw_listings=[
+            _l2_raw("EXCLUDE", job_id="2"),
+            _l2_raw("DEFER", job_id="3"),
+            _l2_raw("RETAIN", job_id="4"),
+        ],
+        dependencies=_pipeline_dependencies(assessment_repository=assessments),
     )
+
     assert result.status == "Completed"
-    assert result.decisions[0]["final_outcome"] == "DEFER"
-    assert result.tracker_rows[0][23] == "Defer"
-    assert result.tracker_rows[0][29] == "Not Established"
+    assert result.stages["l2"] == "completed"
+    assert result.coverage["l2_pending_count"] == 0
+    assert result.coverage["l1_review_required_count"] == 0
+
+    assert len(result.tracker_rows) == 3
+    outcomes_by_opportunity = {
+        row[0]: row[23] for row in result.tracker_rows
+    }
+    assert set(outcomes_by_opportunity.values()) == {
+        "Exclude",
+        "Defer",
+        "Retain",
+    }
+    decisions_by_opportunity = {
+        decision["opportunity_id"]: decision
+        for decision in result.decisions
+    }
+    l2_by_id = {str(item.id): item for item in assessments.l2_results}
+
+    assert set(decisions_by_opportunity) == set(outcomes_by_opportunity)
+    expected_outcomes = {
+        "Exclude": "EXCLUDE",
+        "Defer": "DEFER",
+        "Retain": "RETAIN",
+    }
+    for opportunity_id, tracker_outcome in outcomes_by_opportunity.items():
+        decision = decisions_by_opportunity[opportunity_id]
+        assert decision["final_outcome"] == expected_outcomes[tracker_outcome]
+        assert decision["l2_id"] in l2_by_id
+        assert l2_by_id[decision["l2_id"]].opportunity_id == opportunity_id
+
+    exclude_decision = next(
+        decision for decision in result.decisions
+        if decision["final_outcome"] == "EXCLUDE"
+    )
+    defer_decision = next(
+        decision for decision in result.decisions
+        if decision["final_outcome"] == "DEFER"
+    )
+    exclude_l2 = l2_by_id[exclude_decision["l2_id"]]
+    defer_l2 = l2_by_id[defer_decision["l2_id"]]
+    assert exclude_l2.evidence
+    assert exclude_l2.exclusion_rule_id
+    assert exclude_l2.exclusion_reason_codes
+    assert not exclude_l2.retryable and not exclude_l2.review_required
+    assert defer_l2.evidence
+    assert defer_l2.processing_reason == "MISSING_CONTEXT"
+    assert defer_l2.missing_information
+    assert not defer_l2.retryable and not defer_l2.review_required
+
+    final_evaluations = [
+        evaluation for evaluation in result.evaluations
+        if evaluation.get("stage") == "FINAL"
+        and evaluation.get("finalization_status") == "FINALIZED"
+    ]
+    assert len(final_evaluations) == 1
+    retain_decision = next(
+        decision for decision in result.decisions
+        if decision["final_outcome"] == "RETAIN"
+    )
+    assert final_evaluations[0]["opportunity_id"] == retain_decision["opportunity_id"]
+
+
+
+def test_pipeline_retryable_defer_remains_pending() -> None:
+    assessments = InMemoryAssessmentRepository()
+
+    def l2_handler(opportunity: object, l1: object) -> dict[str, object]:
+        return {
+            "outcome": "DEFER",
+            "evidence": {"source": "offline_retry_fixture"},
+            "processing_reason": "RETRY_REQUIRED",
+            "retryable": True,
+        }
+
+    result = _pipeline(
+        run_id="run-retryable-defer",
+        raw_listings=[_strong_raw("retryable-defer")],
+        l2_handler=l2_handler,
+        dependencies=_pipeline_dependencies(assessment_repository=assessments),
+    )
+
+    assert result.status == "Partial"
+    assert result.coverage["l2_pending_count"] == 1
+    assert result.coverage["missing_l2_for_passed"]
+    assert result.decisions[0]["final_outcome"] == "NOT_EVALUATED"
+    assert result.decisions[0]["derivation_rule"] == "L2_DEFER_RETRYABLE"
+    assert not [
+        evaluation
+        for evaluation in result.evaluations
+        if evaluation.get("stage") == "FINAL"
+        and evaluation.get("finalization_status") == "FINALIZED"
+    ]
+    l2 = assessments.l2_results[-1]
+    assert l2.retryable is True
+    assert l2.evidence
+    assert l2.processing_reason == "RETRY_REQUIRED"
+
 
 
 def test_pipeline_l1_not_evaluated_blocks_completed() -> None:
@@ -1776,5 +1915,6 @@ def test_l1_rule_evaluation() -> None:
         candidate_id="candidate",
         policy_id="policy",
     )
-    assert result.result == "HARD_EXCLUDED"
-    assert result.rule_code == "internship"
+    assert result.result == "PASSED"
+    assert result.evidence["hard_rule_matched"] is True
+    assert result.evidence["rule_id"] == "internship"

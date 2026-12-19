@@ -507,7 +507,8 @@ class ChecklistInputs:
     missing_l1: list[str] = field(default_factory=list)
     missing_l2_for_passed: list[str] = field(default_factory=list)
     l1_not_evaluated_count: int = 0
-    hard_excluded_count: int = 0
+    l1_review_required_count: int = 0
+    l2_pending_count: int = 0
     missing_decisions: list[str] = field(default_factory=list)
     retain_missing_final_evaluation: list[str] = field(default_factory=list)
     mandatory_work_pending: bool = False
