@@ -14,10 +14,12 @@ try:
     from . import adaptive_search_planner as planner
     from . import discovery_orchestrator as discovery
     from . import planner_config_adapter
+    from . import assessment_workflow, resume_intelligence_workflow
 except ImportError:
     import adaptive_search_planner as planner
     from scripts import discovery_orchestrator as discovery
     from scripts import planner_config_adapter
+    from scripts import assessment_workflow, resume_intelligence_workflow
 
 
 CLI_VERSION = 1
@@ -31,6 +33,10 @@ SUPPORTED_OPERATIONS = {
     "planner.initial",
     "planner.expand",
     "discovery.execute",
+    "assessment.prepare",
+    "assessment.submit",
+    "resume.prepare",
+    "resume.submit",
 }
 
 
@@ -200,6 +206,38 @@ def handle_request(request: dict) -> tuple[dict, int]:
                     known_tasks=known_tasks,
                 )
 
+        elif operation in {"assessment.prepare", "assessment.submit"}:
+            operation_function = (
+                assessment_workflow.prepare_assessment
+                if operation == "assessment.prepare"
+                else assessment_workflow.submit_assessment
+            )
+            workflow_result = operation_function(payload)
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
+        elif operation in {"resume.prepare", "resume.submit"}:
+            operation_function = (
+                resume_intelligence_workflow.prepare_resume_intelligence
+                if operation == "resume.prepare"
+                else resume_intelligence_workflow.submit_resume_intelligence
+            )
+            workflow_result = operation_function(payload)
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
         else:
             plan = payload.get("plan")
 

@@ -3,13 +3,44 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
+from .schemas import (
+    JOBQUEST_PREPARE_ASSESSMENT,
+    JOBQUEST_SUBMIT_ASSESSMENT,
+)
 
-# This resolves to the JobQuest repository root.
-# The later Hermes installation will use a symlink to this directory.
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+def _resolve_project_root() -> Path:
+    """Resolve the JobQuest checkout root for source or installed copies.
+
+    Installed copies live outside the repository, so the operator supplies
+    ``JOBQUEST_PLUGIN_ROOT``; a bad value fails closed rather than importing
+    from the wrong location.
+    """
+
+    configured = os.environ.get("JOBQUEST_PLUGIN_ROOT")
+    default_root = Path(__file__).resolve().parents[2]
+    if (default_root / "scripts" / "jobquest_cli.py").is_file():
+        return default_root
+    if configured:
+        root = Path(configured).expanduser().resolve()
+        if not (root / "scripts" / "jobquest_cli.py").is_file():
+            raise RuntimeError(
+                "JobQuest plugin root not found at "
+                f"{root}; set JOBQUEST_PLUGIN_ROOT to the JobQuest repository root"
+            )
+        return root
+    raise RuntimeError(
+        "JobQuest plugin root not found; set JOBQUEST_PLUGIN_ROOT to the "
+        "JobQuest repository root"
+    )
+
+
+# This resolves to the JobQuest repository root by default.
+PROJECT_ROOT = _resolve_project_root()
 
 CLI_COMMAND = ["uv", "run", "jobquest"]
 CLI_TIMEOUT_SECONDS = 300
@@ -349,8 +380,139 @@ def build_handlers(state):
                 "An unexpected error occurred during JobQuest expansion."
             )
 
+    def _assessment_response(operation: str, cli_response: dict) -> str:
+        result = cli_response.get("result", cli_response)
+        if not isinstance(result, dict):
+            return _error("Assessment response was not an object.", "INVALID_RESPONSE")
+        return json.dumps(
+            {"operation": operation, **result},
+            ensure_ascii=False,
+        )
+
+    def _resume_response(operation: str, cli_response: dict) -> str:
+        result = cli_response.get("result", cli_response)
+        if not isinstance(result, dict):
+            return _error("Resume Intelligence response was not an object.", "INVALID_RESPONSE")
+        return json.dumps(
+            {"operation": operation, **result},
+            ensure_ascii=False,
+        )
+
+    def jobquest_prepare_resume(args: dict, **kwargs) -> str:
+        """Prepare deterministic Resume Intelligence context and contract.
+
+        Hermes Agent generates the analysis and any correction. This tool only
+        builds/persists the prompt, evidence and attempt ledger.
+        """
+
+        try:
+            required = ("run_id", "candidate", "preferences")
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required prepare fields: " + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli("resume.prepare", args)
+            return _resume_response("jobquest_prepare_resume", cli_response)
+        except Exception:
+            return _error(
+                "An unexpected error occurred while preparing Resume Intelligence."
+            )
+
+    def jobquest_submit_resume(args: dict, **kwargs) -> str:
+        """Validate and persist a Hermes-generated Resume Intelligence result."""
+
+        try:
+            required = ("run_id", "completion")
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required submit fields: " + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli("resume.submit", args)
+            return _resume_response("jobquest_submit_resume", cli_response)
+        except Exception:
+            return _error(
+                "An unexpected error occurred while submitting Resume Intelligence."
+            )
+
+    def jobquest_prepare_assessment(args: dict, **kwargs) -> str:
+        """Prepare deterministic assessment context and contracts.
+
+        This is an application-facing tool. It does not invoke a model or
+        provider; Hermes supplies the generated submissions separately.
+        """
+
+        try:
+            required = (
+                "run_id",
+                "raw_listings",
+                "candidate",
+                "preferences",
+                "manifest",
+            )
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required prepare fields: " + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli(
+                "assessment.prepare",
+                args,
+            )
+            return _assessment_response("jobquest_prepare_assessment", cli_response)
+        except Exception:
+            return _error(
+                "An unexpected error occurred while preparing assessments."
+            )
+
+    def jobquest_submit_assessment(args: dict, **kwargs) -> str:
+        """Validate and persist Hermes-generated assessment submissions.
+
+        Structured correction requests are returned to Hermes. JobQuest does
+        not generate correction text and never invokes a model.
+        """
+
+        try:
+            required = (
+                "run_id",
+                "raw_listings",
+                "submissions",
+                "candidate",
+                "preferences",
+                "manifest",
+            )
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required submit fields: " + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            submissions = args.get("submissions")
+            if not isinstance(submissions, list) or not submissions:
+                return _error(
+                    "submissions must be a non-empty array.",
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli(
+                "assessment.submit",
+                args,
+            )
+            return _assessment_response("jobquest_submit_assessment", cli_response)
+        except Exception:
+            return _error(
+                "An unexpected error occurred while submitting assessments."
+            )
+
     return {
         "jobquest_search": jobquest_search,
         "jobquest_resume": jobquest_resume,
         "jobquest_expand": jobquest_expand,
+        "jobquest_prepare_resume": jobquest_prepare_resume,
+        "jobquest_submit_resume": jobquest_submit_resume,
+        "jobquest_prepare_assessment": jobquest_prepare_assessment,
+        "jobquest_submit_assessment": jobquest_submit_assessment,
     }

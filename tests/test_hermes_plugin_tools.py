@@ -1,8 +1,13 @@
 """Tests for the JobQuest Hermes plugin CLI bridge."""
 
 import json
+from pathlib import Path
 
-from plugins.hermes import tools
+import pytest
+
+from plugins.hermes import schemas, tools
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class FakeState:
@@ -254,3 +259,77 @@ def test_expand_requires_saved_execution_state():
 
     assert response["ok"] is False
     assert response["error"]["code"] == "NO_EXECUTION_STATE"
+
+
+def test_project_root_env_override(monkeypatch):
+    monkeypatch.setenv("JOBQUEST_PLUGIN_ROOT", str(ROOT))
+    assert tools._resolve_project_root() == ROOT
+
+
+def test_project_root_missing_fails_closed(monkeypatch, tmp_path):
+    installed_plugin = tmp_path / "plugins" / "hermes"
+    installed_plugin.mkdir(parents=True)
+    monkeypatch.delenv("JOBQUEST_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(tools, "__file__", str(installed_plugin / "tools.py"), raising=False)
+    with pytest.raises(RuntimeError, match="JOBQUEST_PLUGIN_ROOT"):
+        tools._resolve_project_root()
+
+
+def test_installed_copy_can_use_configured_root(monkeypatch):
+    monkeypatch.delenv("JOBQUEST_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(tools, "PROJECT_ROOT", ROOT, raising=False)
+    handlers = tools.build_handlers(FakeState())
+    assert callable(handlers["jobquest_search"])
+
+
+def test_installed_copy_without_root_fails_closed(monkeypatch, tmp_path):
+    installed_plugin = tmp_path / "plugins" / "hermes"
+    installed_plugin.mkdir(parents=True)
+    monkeypatch.delenv("JOBQUEST_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(tools, "__file__", str(installed_plugin / "tools.py"), raising=False)
+    with pytest.raises(RuntimeError, match="JOBQUEST_PLUGIN_ROOT"):
+        tools._resolve_project_root()
+
+
+def test_installed_copy_uses_configured_root(monkeypatch, tmp_path):
+    installed_plugin = tmp_path / "plugins" / "hermes"
+    installed_plugin.mkdir(parents=True)
+    monkeypatch.setenv("JOBQUEST_PLUGIN_ROOT", str(ROOT))
+    monkeypatch.setattr(tools, "__file__", str(installed_plugin / "tools.py"), raising=False)
+    assert tools._resolve_project_root() == ROOT
+
+
+def test_submit_assessment_schema_requires_context_used_by_workflow():
+    assert set(schemas.JOBQUEST_SUBMIT_ASSESSMENT["parameters"]["required"]) == {
+        "run_id",
+        "raw_listings",
+        "submissions",
+        "candidate",
+        "preferences",
+        "manifest",
+    }
+
+
+def test_submit_assessment_rejects_missing_context_before_cli(monkeypatch):
+    calls = []
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+        return cli_success({"status": "unexpected"})
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+    handlers = tools.build_handlers(FakeState())
+    response = json.loads(
+        handlers["jobquest_submit_assessment"]({
+            "run_id": "test-run",
+            "raw_listings": [],
+            "submissions": [{}],
+        })
+    )
+
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_ARGUMENT"
+    assert "candidate" in response["error"]["message"]
+    assert "preferences" in response["error"]["message"]
+    assert "manifest" in response["error"]["message"]
+    assert calls == []

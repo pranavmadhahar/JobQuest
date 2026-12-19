@@ -6,3 +6,7 @@ provides_tools:
   - jobquest_search
   - jobquest_resume
   - jobquest_expand
+  - jobquest_prepare_resume
+  - jobquest_submit_resume
+  - jobquest_prepare_assessment
+  - jobquest_submit_assessment

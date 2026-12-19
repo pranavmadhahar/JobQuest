@@ -28,3 +28,31 @@ def register(ctx):
         schema=schemas.JOBQUEST_EXPAND,
         handler=handlers["jobquest_expand"],
     )
+
+    ctx.register_tool(
+        name="jobquest_prepare_resume",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_PREPARE_RESUME,
+        handler=handlers["jobquest_prepare_resume"],
+    )
+
+    ctx.register_tool(
+        name="jobquest_submit_resume",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_SUBMIT_RESUME,
+        handler=handlers["jobquest_submit_resume"],
+    )
+
+    ctx.register_tool(
+        name="jobquest_prepare_assessment",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_PREPARE_ASSESSMENT,
+        handler=handlers["jobquest_prepare_assessment"],
+    )
+
+    ctx.register_tool(
+        name="jobquest_submit_assessment",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_SUBMIT_ASSESSMENT,
+        handler=handlers["jobquest_submit_assessment"],
+    )

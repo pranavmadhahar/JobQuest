@@ -73,3 +73,137 @@ JOBQUEST_EXPAND = {
         "required": [],
     },
 }
+
+
+JOBQUEST_PREPARE_ASSESSMENT = {
+    "name": "jobquest_prepare_assessment",
+    "description": (
+        "Prepare deterministic assessment context and output contracts for "
+        "one or more opportunities. Hermes Agent must generate all reasoning, "
+        "LLM execution, structured results and any correction. This tool "
+        "persists discovery/L1 state and returns work items; it never calls "
+        "a model."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "raw_listings": {"type": "array"},
+            "candidate": {"type": "object"},
+            "preferences": {"type": "object"},
+            "manifest": {"type": "string"},
+            "candidate_id": {"type": "string"},
+            "policy_id": {"type": "string"},
+            "l1_rules": {"type": "array"},
+            "research": {"type": "object"},
+            "verification_attempts": {"type": "object"},
+            "optional_verification_opportunities": {"type": "array"},
+        },
+        "required": [
+            "run_id",
+            "raw_listings",
+            "candidate",
+            "preferences",
+            "manifest",
+        ],
+    },
+}
+
+
+JOBQUEST_SUBMIT_ASSESSMENT = {
+    "name": "jobquest_submit_assessment",
+    "description": (
+        "Validate and persist Hermes-generated assessments for one or more "
+        "opportunities using per-opportunity idempotency and the one-correction "
+        "bound. Invalid submissions return a structured correction request; "
+        "this tool never generates the correction. It never calls a model."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "raw_listings": {"type": "array"},
+            "candidate": {"type": "object"},
+            "preferences": {"type": "object"},
+            "manifest": {"type": "string"},
+            "candidate_id": {"type": "string"},
+            "policy_id": {"type": "string"},
+            "l1_rules": {"type": "array"},
+            "research": {"type": "object"},
+            "verification_attempts": {"type": "object"},
+            "optional_verification_opportunities": {"type": "array"},
+            "submissions": {
+                "type": "array",
+                "description": (
+                    "Per-opportunity objects with opportunity_id, l2, "
+                    "preliminary, final and correction_attempt."
+                ),
+            },
+        },
+        "required": [
+            "run_id",
+            "raw_listings",
+            "submissions",
+            "candidate",
+            "preferences",
+            "manifest",
+        ],
+    },
+}
+
+
+JOBQUEST_PREPARE_RESUME = {
+    "name": "jobquest_prepare_resume",
+    "description": (
+        "Prepare deterministic Resume Intelligence context and the Hermes "
+        "prompt/evidence contract. Hermes Agent must generate all reasoning, "
+        "LLM execution, structured results and any correction. This tool "
+        "persists the request and ledger; it never calls a model."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "candidate": {"type": "object"},
+            "preferences": {"type": "object"},
+            "resume_text": {"type": "string"},
+            "resume_path": {"type": "string"},
+            "resume_reference": {"type": "string"},
+            "resume_evidence": {"type": "object"},
+            "opportunities": {"type": "array"},
+            "opportunities_json": {"type": "string"},
+            "level": {"type": "integer", "minimum": 1, "maximum": 2},
+            "research_brief": {"type": "object"},
+            "target_roles": {"type": "array", "items": {"type": "string"}},
+            "adjacent_specialisations": {"type": "array", "items": {"type": "string"}},
+            "data_dir": {"type": "string"},
+            "postgres": {"type": "boolean"},
+        },
+        "required": ["run_id", "candidate", "preferences"],
+    },
+}
+
+
+JOBQUEST_SUBMIT_RESUME = {
+    "name": "jobquest_submit_resume",
+    "description": (
+        "Validate and persist a Hermes-generated Resume Intelligence result "
+        "against the prepared contract using idempotency and the "
+        "one-correction bound. Invalid results return a structured correction "
+        "request; this tool never generates the correction. It never calls a "
+        "model."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "completion": {
+                "type": "object",
+                "description": "Hermes completion mapping with non-empty content",
+            },
+            "correction_attempt": {"type": "integer", "minimum": 0, "maximum": 1},
+            "data_dir": {"type": "string"},
+        },
+        "required": ["run_id", "completion"],
+    },
+}

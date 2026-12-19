@@ -1,0 +1,428 @@
+"""Disposable PostgreSQL integration tests for Hermes-supplied assessments.
+
+Set JOBQUEST_IT_DATABASE_URL to a disposable database with migrations 0001-0004
+applied. The test never targets the production jobquest database.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from typing import Any
+
+import psycopg
+from psycopg import sql
+import pytest
+
+from scripts.assessment_workflow import prepare_assessment, submit_assessment
+
+
+DSN = os.environ.get("JOBQUEST_IT_DATABASE_URL") or ""
+pytestmark = pytest.mark.skipif(
+    not DSN,
+    reason="set JOBQUEST_IT_DATABASE_URL to a disposable migrated database",
+)
+
+MANIFEST = os.path.join(os.path.dirname(__file__), "..", "references", "manifest.yaml")
+
+
+def _raw(job_id: str) -> dict[str, Any]:
+    return {
+        "source_id": "jooble",
+        "source_job_id": job_id,
+        "job_url": f"https://example.com/jobs/{job_id}",
+        "canonical_url": f"https://example.com/jobs/{job_id}",
+        "job_title": "Engineer",
+        "company": "Acme",
+        "location": "Remote",
+        "description": "Python FastAPI PostgreSQL",
+        "employment_type": "Full-time",
+        "technical_alignment": "Strong",
+        "experience_eligibility": "Strong",
+        "experience_flexibility": "Confirmed Flexible",
+        "employer_attribution": "Direct employer",
+        "confidence": "High",
+        "retrieved_at": "2026-12-18T00:00:00Z",
+    }
+
+
+def _payload(run_id: str) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        # A unique listing identity per run prevents a reused canonical URL
+        # from inheriting a prior test's current preliminary/final rows.
+        "raw_listings": [_raw(run_id)],
+        "candidate": {"schema_version": 1},
+        "preferences": {},
+        "manifest": MANIFEST,
+    }
+
+
+def _attempts() -> list[dict[str, Any]]:
+    return [
+        {"dimension": "accessibility", "attempted": True, "outcome": "reachable"},
+        {"dimension": "listing_activity", "attempted": True, "outcome": "active"},
+        {
+            "dimension": "application_destination",
+            "attempted": True,
+            "outcome": "verified_accepting",
+        },
+    ]
+
+
+def _evaluation(opportunity_id: str, *, stage: str) -> dict[str, Any]:
+    return {
+        "opportunity_id": opportunity_id,
+        "technical_alignment": "Strong",
+        "experience_eligibility": "Strong",
+        "overall_suitability": "Strong Match",
+        "recommendation": "Recommended",
+        "confidence": "High",
+        "experience_flexibility": "Confirmed Flexible",
+        "employer_attribution": "Direct employer",
+        "mandatory_barrier": False,
+        "reason_codes": [],
+        "evidence": {"basis": "synthetic_pg_test"},
+        "professional_summary": "summary",
+        "project_summary": "projects",
+        "explanation": "explanation",
+        "key_gaps": "none",
+        "stage": stage,
+    }
+
+
+def _l2(opportunity_id: str) -> dict[str, Any]:
+    return {
+        "opportunity_id": opportunity_id,
+        "outcome": "RETAIN",
+        "exclusion_rule_id": "",
+        "exclusion_reason_codes": [],
+        "evidence": {"basis": "synthetic_pg_test"},
+    }
+
+
+def _submit(
+    payload: dict[str, Any],
+    submissions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return submit_assessment({**payload, "submissions": submissions})
+
+
+@pytest.fixture(autouse=True)
+def _postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JOBQUEST_PERSISTENCE", "postgres")
+    monkeypatch.setenv("JOBQUEST_DATABASE_URL", DSN)
+    monkeypatch.setenv("HERMES_HOME", "/tmp/jobquest-no-active-hermes")
+
+
+@pytest.fixture(autouse=True)
+def _clean_database() -> None:
+    """Isolate each test with a disposable, empty schema state.
+
+    The integration database is disposable. Truncating every application table
+    (except the migration ledger) prevents a reused opportunity/URL from
+    inheriting another test's current rows.
+    """
+
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                  AND tablename <> 'schema_migrations'
+                """
+            )
+            tables = [row[0] for row in cursor.fetchall()]
+            if tables:
+                cursor.execute(
+                    sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(
+                        sql.SQL(", ").join(sql.Identifier(table) for table in tables)
+                    )
+                )
+        connection.commit()
+
+
+def _query(sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchall()
+
+
+def test_pg_full_workflow_supersession_and_ledger() -> None:
+    run_id = f"it-assessment-{uuid.uuid4().hex}"
+    payload = _payload(run_id)
+    prepared = prepare_assessment(payload)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_id = prepared["coverage"]["missing_l2_for_passed"][0]
+    common = {
+        "verification_attempts": {opportunity_id: _attempts()},
+        "research": {opportunity_id: {"basis": "synthetic_pg_test"}},
+    }
+
+    prelim = _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": _l2(opportunity_id),
+                "preliminary": _evaluation(opportunity_id, stage="PRELIMINARY"),
+                "final": None,
+                "correction_attempt": 0,
+            }
+        ],
+    )
+    assert prelim["ok"], prelim.get("error")
+    assert prelim["status"] == "Partial"
+
+    final = _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": None,
+                "preliminary": None,
+                "final": _evaluation(opportunity_id, stage="FINAL"),
+                "correction_attempt": 0,
+            }
+        ],
+    )
+    assert final["ok"], final.get("error")
+    assert final["status"] == "Completed"
+
+    evaluations = _query(
+        """
+        SELECT evaluation_id, stage, version, is_current, is_final,
+               finalization_status, supersedes_id
+        FROM detailed_evaluations
+        WHERE opportunity_id = %s
+        ORDER BY evaluation_id
+        """,
+        (opportunity_id,),
+    )
+    final_row = next(
+        row for row in evaluations if row[1] == "FINAL" and row[3] is True
+    )
+    preliminary = next(row for row in evaluations if row[0] == final_row[6])
+    assert preliminary is not None
+    assert preliminary[1] == "PRELIMINARY"
+    assert preliminary[3] is False
+    assert final_row[3] is True
+    assert final_row[5] == "FINALIZED"
+    assert final_row[6] == preliminary[0]
+
+    ledger = _query(
+        """
+        SELECT attempt, status
+        FROM llm_calls
+        WHERE scope = %s AND logical_call_id = %s
+        ORDER BY attempt
+        """,
+        (run_id, f"eval:{opportunity_id}:FINAL:policy"),
+    )
+    assert [row[0] for row in ledger] == [1]
+    assert ledger[0][1] == "SUCCEEDED"
+
+
+def test_pg_invalid_final_then_correction_leaves_no_in_flight() -> None:
+    run_id = f"it-assessment-correction-{uuid.uuid4().hex}"
+    payload = _payload(run_id)
+    prepared = prepare_assessment(payload)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_id = prepared["coverage"]["missing_l2_for_passed"][0]
+    common = {
+        "verification_attempts": {opportunity_id: _attempts()},
+        "research": {opportunity_id: {"basis": "synthetic_pg_test"}},
+    }
+
+    assert _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": _l2(opportunity_id),
+                "preliminary": _evaluation(opportunity_id, stage="PRELIMINARY"),
+                "final": None,
+                "correction_attempt": 0,
+            }
+        ],
+    )["ok"]
+
+    invalid = _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": None,
+                "preliminary": None,
+                "final": {"technical_alignment": "Strong"},
+                "correction_attempt": 0,
+            }
+        ],
+    )
+    assert invalid["ok"] is False
+    assert invalid["error"]["code"] == "INVALID_OUTPUT"
+    assert invalid["error"]["correction_required"] is True
+
+    corrected = _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": None,
+                "preliminary": None,
+                "final": _evaluation(opportunity_id, stage="FINAL"),
+                "correction_attempt": 1,
+            }
+        ],
+    )
+    assert corrected["ok"], corrected.get("error")
+    assert corrected["status"] == "Completed"
+
+    ledger = _query(
+        """
+        SELECT attempt, status
+        FROM llm_calls
+        WHERE scope = %s AND logical_call_id = %s
+        ORDER BY attempt
+        """,
+        (run_id, f"eval:{opportunity_id}:FINAL:policy"),
+    )
+    assert [(row[0], row[1]) for row in ledger] == [
+        (1, "INVALID_OUTPUT"),
+        (2, "SUCCEEDED"),
+    ]
+    assert not any(row[1] == "IN_FLIGHT" for row in ledger)
+
+def test_pg_submit_replay_is_idempotent_and_adds_no_attempt() -> None:
+    run_id = f"it-assessment-replay-{uuid.uuid4().hex}"
+    payload = _payload(run_id)
+    prepared = prepare_assessment(payload)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_id = prepared["coverage"]["missing_l2_for_passed"][0]
+    common = {
+        "verification_attempts": {opportunity_id: _attempts()},
+        "research": {opportunity_id: {"basis": "synthetic_pg_test"}},
+    }
+    assert _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": _l2(opportunity_id),
+                "preliminary": _evaluation(opportunity_id, stage="PRELIMINARY"),
+                "final": None,
+                "correction_attempt": 0,
+            }
+        ],
+    )["ok"]
+
+    final_submission = {
+        "opportunity_id": opportunity_id,
+        "l2": None,
+        "preliminary": None,
+        "final": _evaluation(opportunity_id, stage="FINAL"),
+        "correction_attempt": 0,
+    }
+    assert _submit({**payload, **common}, [final_submission])["ok"]
+    final_rows = _query(
+        """
+        SELECT evaluation_id, is_current, is_final
+        FROM detailed_evaluations
+        WHERE opportunity_id = %s AND stage = 'FINAL'
+        """,
+        (opportunity_id,),
+    )
+    assert len(final_rows) == 1
+
+    replay = _submit({**payload, **common}, [final_submission])
+    assert replay["ok"], replay.get("error")
+    assert replay["status"] == "Completed"
+    assert len(_query(
+        "SELECT evaluation_id FROM detailed_evaluations "
+        "WHERE opportunity_id = %s AND stage = 'FINAL'",
+        (opportunity_id,),
+    )) == 1
+    ledger = _query(
+        """
+        SELECT attempt, status
+        FROM llm_calls
+        WHERE scope = %s AND logical_call_id = %s
+        ORDER BY attempt
+        """,
+        (run_id, f"eval:{opportunity_id}:FINAL:policy"),
+    )
+    assert [(row[0], row[1]) for row in ledger] == [(1, "SUCCEEDED")]
+
+
+def test_pg_second_invalid_correction_is_exhausted_without_in_flight() -> None:
+    run_id = f"it-assessment-exhausted-{uuid.uuid4().hex}"
+    payload = _payload(run_id)
+    prepared = prepare_assessment(payload)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_id = prepared["coverage"]["missing_l2_for_passed"][0]
+    common = {
+        "verification_attempts": {opportunity_id: _attempts()},
+        "research": {opportunity_id: {"basis": "synthetic_pg_test"}},
+    }
+    preliminary = _submit(
+        {**payload, **common},
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": _l2(opportunity_id),
+                "preliminary": _evaluation(opportunity_id, stage="PRELIMINARY"),
+                "final": None,
+                "correction_attempt": 0,
+            }
+        ],
+    )
+    assert preliminary["ok"], preliminary.get("error")
+
+    def submit(final: dict[str, Any] | None, correction_attempt: int) -> dict[str, Any]:
+        return _submit(
+            {**payload, **common},
+            [
+                {
+                    "opportunity_id": opportunity_id,
+                    "l2": None,
+                    "preliminary": None,
+                    "final": final,
+                    "correction_attempt": correction_attempt,
+                }
+            ],
+        )
+
+    assert submit(None, 0)["ok"]
+    invalid = submit({"technical_alignment": "Strong"}, 0)
+    assert invalid["ok"] is False
+    assert invalid["error"]["code"] == "INVALID_OUTPUT"
+    exhausted = submit({"technical_alignment": "Strong"}, 1)
+    assert exhausted["ok"] is False
+    assert exhausted["error"]["code"] in {"CORRECTION_EXHAUSTED", "INVALID_OUTPUT"}
+
+    ledger = _query(
+        """
+        SELECT attempt, status
+        FROM llm_calls
+        WHERE scope = %s AND logical_call_id = %s
+        ORDER BY attempt
+        """,
+        (run_id, f"eval:{opportunity_id}:FINAL:policy"),
+    )
+    assert not any(row[1] == "IN_FLIGHT" for row in ledger)
+    assert [(row[0], row[1]) for row in ledger] == [(1, "INVALID_OUTPUT")]
+
+
+def test_pg_advisory_run_lock_contention_and_release() -> None:
+    from scripts.jobquest_db import acquire_run_lock, release_run_lock
+
+    run_id = f"it-lock-{uuid.uuid4().hex}"
+    with psycopg.connect(DSN) as first:
+        with psycopg.connect(DSN) as second:
+            assert acquire_run_lock(first, run_id) is True
+            assert acquire_run_lock(second, run_id) is False
+            release_run_lock(first, run_id)
+            assert acquire_run_lock(second, run_id) is True
