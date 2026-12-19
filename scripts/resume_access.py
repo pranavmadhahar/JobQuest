@@ -666,6 +666,7 @@ def _cache_put(cache_dir: Path | None, key: str, result: ExtractionResult) -> bo
         "warnings": list(result.warnings),
         "errors": list(result.errors),
     }
+    assert cache_dir is not None
     temporary: Path | None = None
     try:
         cache_dir = Path(cache_dir)

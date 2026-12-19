@@ -227,8 +227,14 @@ def test_drive_docx_download_extracts_and_uses_metadata(
 
 
 def test_drive_auth_failure_maps_to_auth_failed(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Keep the test independent of the ambient HERMES_HOME: the project-owned
+    # script path must exist before the subprocess boundary is exercised.
+    script = tmp_path / "google_api.py"
+    script.write_text("# test double\n", encoding="utf-8")
+    monkeypatch.setenv("JOBQUEST_HERMES_GOOGLE_API", str(script))
     completed = subprocess.CompletedProcess(
         args=["fake"],
         returncode=1,
@@ -247,8 +253,12 @@ def test_drive_auth_failure_maps_to_auth_failed(
 
 
 def test_drive_missing_file_maps_to_not_found(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    script = tmp_path / "google_api.py"
+    script.write_text("# test double\n", encoding="utf-8")
+    monkeypatch.setenv("JOBQUEST_HERMES_GOOGLE_API", str(script))
     completed = subprocess.CompletedProcess(
         args=["fake"],
         returncode=1,

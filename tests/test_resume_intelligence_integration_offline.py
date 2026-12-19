@@ -169,6 +169,14 @@ class _FakeModel:
         }
 
 
+@pytest.fixture(autouse=True)
+def _completion_json_fixture(tmp_path: Path) -> None:
+    # Direct CLI execution requires an explicit Hermes-supplied completion.
+    # These CLI tests inject the analysis through run_resume_intelligence; the
+    # file only satisfies the no-default-proxy CLI boundary.
+    (tmp_path / "completion.json").write_text("{}", encoding="utf-8")
+
+
 def _eid(
     evidence: list[core.EvidenceRecord],
     *,
@@ -1074,6 +1082,8 @@ def test_cli_writes_report_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             str(report_path),
             "--json-out",
             str(json_path),
+            "--completion-json",
+            str(tmp_path / "completion.json"),
         ]
     ) == 0
 
@@ -1121,6 +1131,8 @@ def test_unified_default_run_is_level1_without_research(
                 str(report_path),
                 "--json-out",
                 str(json_path),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 0
@@ -1314,6 +1326,8 @@ def test_cli_reuses_local_export_for_google_drive_reference(
                 str(report_path),
                 "--json-out",
                 str(json_path),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 0
@@ -1379,6 +1393,8 @@ def test_cli_does_not_write_outputs_when_google_resume_unavailable(
                 str(report_path),
                 "--json-out",
                 str(json_path),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 2
@@ -1449,3 +1465,70 @@ def test_ordinary_workflows_do_not_import_resume_integration() -> None:
     ):
         source = path.read_text(encoding="utf-8")
         assert "resume_intelligence_integration" not in source
+
+def test_cli_requires_explicit_completion_and_fails_closed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(json.dumps({"opportunities": JOBS}), encoding="utf-8")
+    resume_path = tmp_path / "resume.txt"
+    resume_path.write_text(RESUME, encoding="utf-8")
+
+    exit_code = integration.main(
+        [
+            "--candidate",
+            str(candidate_path),
+            "--preferences",
+            str(preferences_path),
+            "--opportunities-json",
+            str(opportunities_path),
+            "--resume-path",
+            str(resume_path),
+            "--out",
+            str(tmp_path / "report.md"),
+            "--json-out",
+            str(tmp_path / "result.json"),
+        ]
+    )
+    assert exit_code == 2
+    assert "--completion-json" in capsys.readouterr().err
+    assert not (tmp_path / "report.md").exists()
+
+
+def test_cli_with_explicit_completion_uses_injected_source(
+    tmp_path: Path,
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(json.dumps({"opportunities": JOBS}), encoding="utf-8")
+    resume_path = tmp_path / "resume.txt"
+    resume_path.write_text(RESUME, encoding="utf-8")
+    completion_path = tmp_path / "completion.json"
+    completion_path.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+
+    assert (
+        integration.main(
+            [
+                "--candidate",
+                str(candidate_path),
+                "--preferences",
+                str(preferences_path),
+                "--opportunities-json",
+                str(opportunities_path),
+                "--resume-path",
+                str(resume_path),
+                "--completion-json",
+                str(completion_path),
+                "--out",
+                str(tmp_path / "report.md"),
+                "--json-out",
+                str(tmp_path / "result.json"),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert payload["mode"] == "READ_ONLY_ISOLATED"
+    assert payload["recommendations"]

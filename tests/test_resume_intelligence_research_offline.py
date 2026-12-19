@@ -1,7 +1,7 @@
 """Offline tests for focused Level 2 research brief validation and integration.
 
 The tests use synthetic sources and findings. They do not perform web searches,
-fetch URLs, call the Hermes proxy, or touch production research infrastructure.
+fetch URLs, call a JobQuest-side model/proxy/broker, or touch production research infrastructure.
 """
 
 from __future__ import annotations
@@ -32,6 +32,12 @@ from tests.test_resume_intelligence_integration_offline import (
     _valid_payload,
     _fixture_paths,
 )
+
+
+@pytest.fixture(autouse=True)
+def _completion_json_fixture(tmp_path: Path) -> None:
+    # The CLI no longer has a default JobQuest-side model/proxy path.
+    (tmp_path / "completion.json").write_text("{}", encoding="utf-8")
 
 
 SOURCE = {
@@ -404,6 +410,8 @@ def test_level2_cli_uses_verified_research_and_reports_provenance(
                 str(report_path),
                 "--json-out",
                 str(json_path),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 0
@@ -496,6 +504,8 @@ def test_level2_cli_passes_research_evidence_and_level2_stage(
                 str(research_path),
                 "--json-out",
                 str(tmp_path / "result.json"),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 0
@@ -604,6 +614,8 @@ def test_level2_enforces_candidate_selected_target_domains(
                 str(invalid_research),
                 "--out",
                 str(invalid_report),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 2
@@ -645,6 +657,8 @@ def test_level2_enforces_candidate_selected_target_domains(
                 str(valid_research),
                 "--out",
                 str(valid_report),
+                "--completion-json",
+                str(tmp_path / "completion.json"),
             ]
         )
         == 0

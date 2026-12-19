@@ -3,11 +3,14 @@
 This module deliberately does not import or call the normal JobQuest pipeline,
 runner, plugin tools, PostgreSQL repositories, Sheets, Gmail, or external
 research adapters. It accepts explicit candidate/profile and plain-text resume
-inputs, builds a source-grounded evidence inventory, asks the configured Hermes
-model for recommendations, and returns strictly validated structured output.
+inputs, builds a source-grounded evidence inventory, and asks a
+Hermes-supplied completion source for recommendations, returning strictly
+validated structured output.
 
-The production model path reuses ``scripts.llm_hermes.HermesProxyClient`` and the
-existing Hermes-selected model. Tests inject an offline completion source.
+The core never owns a model, proxy, broker or provider adapter. Callers must
+inject a Hermes-supplied completion source (or an offline test double); the
+core fails closed when no model is supplied. It never calls the normal pipeline
+or external research adapters.
 """
 
 from __future__ import annotations
@@ -18,12 +21,19 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Protocol, Sequence
 
 import yaml
 
-from scripts.llm_adapters import CompletionSource
-from scripts.llm_hermes import HermesProxyClient, load_hermes_proxy_config
+class CompletionSource(Protocol):
+    def complete(
+        self,
+        prompt: str,
+        *,
+        stage: str,
+        purpose: str,
+    ) -> Mapping[str, Any]:
+        ...
 
 
 SCHEMA_VERSION = "resume-intelligence-core/1"
@@ -2287,6 +2297,126 @@ def _validate_analysis(
     )
 
 
+def build_resume_request(
+    *,
+    candidate: Mapping[str, Any],
+    resume_text: str,
+    opportunities: Sequence[Mapping[str, Any]] = (),
+    target_roles: Sequence[str] | None = None,
+    adjacent_specialisations: Sequence[str] | None = None,
+    input_format: str = "PLAIN_TEXT",
+    document_structure: Mapping[str, Any] | None = None,
+    level: str = LEVEL,
+) -> dict[str, Any]:
+    """Build the deterministic Hermes prompt and evidence contract.
+
+    This performs no model execution. The returned prompt is the complete
+    application-facing contract; evidence is included so the submit step can
+    validate a Hermes-generated result without recomputing the evidence set.
+    """
+
+    if not isinstance(candidate, Mapping):
+        raise ResumeCoreError("candidate must be a mapping")
+    if not isinstance(resume_text, str):
+        raise ResumeCoreError("resume_text must be a string")
+    if input_format not in {"PLAIN_TEXT", "DOCX", "PDF"}:
+        raise ResumeCoreError("input_format must be PLAIN_TEXT, DOCX or PDF")
+    if level not in {LEVEL, LEVEL_2}:
+        raise ResumeCoreError(f"unsupported analysis level: {level!r}")
+
+    data = _candidate_data(candidate)
+    resume_value = data.get("resume")
+    resume_reference = (
+        str(resume_value.get("file_id") or "resume.txt")
+        if isinstance(resume_value, Mapping)
+        else "resume.txt"
+    )
+    candidate_id = str(
+        data.get("id")
+        or data.get("candidate_id")
+        or data.get("name")
+        or "synthetic-candidate"
+    )
+    evidence = build_evidence(candidate, resume_text, opportunities)
+    allowed_targets = _allowed_targets(
+        candidate,
+        target_roles,
+        adjacent_specialisations,
+    )
+    prompt = _build_prompt(
+        evidence,
+        allowed_targets,
+        input_format=input_format,
+        document_structure=document_structure,
+        level=level,
+    )
+    return {
+        "schema_version": "resume.request.v1",
+        "level": level,
+        "candidate_id": candidate_id,
+        "resume_reference": resume_reference,
+        "input_format": input_format,
+        "evidence": [asdict(record) for record in evidence],
+        "allowed_targets": list(allowed_targets),
+        "prompt": prompt,
+    }
+
+
+def submit_resume_result(
+    request: Mapping[str, Any],
+    completion: Mapping[str, Any],
+) -> AnalysisResult:
+    """Validate a Hermes-generated Resume Intelligence result against a request."""
+
+    if not isinstance(request, Mapping):
+        raise ResumeCoreError("resume request must be a mapping")
+    if not isinstance(completion, Mapping):
+        raise ResumeCoreError("Hermes completion must be a mapping")
+    required = {
+        "schema_version",
+        "level",
+        "candidate_id",
+        "resume_reference",
+        "input_format",
+        "evidence",
+        "allowed_targets",
+        "prompt",
+    }
+    missing = sorted(required - set(request))
+    if missing:
+        raise ResumeCoreError(
+            "resume request is missing keys: " + ", ".join(missing)
+        )
+    if request["schema_version"] != "resume.request.v1":
+        raise ResumeCoreError("unsupported resume request schema_version")
+    if not isinstance(request["evidence"], list):
+        raise ResumeCoreError("resume request evidence must be an array")
+    if not isinstance(request["allowed_targets"], list):
+        raise ResumeCoreError("resume request allowed_targets must be an array")
+
+    payload = _parse_completion(completion)
+    recommendations = _parse_recommendations(payload)
+    ats = _parse_ats(payload["ats"])
+    if ats.input_format != request["input_format"]:
+        raise AnalysisValidationError(
+            "ats.input_format must match the requested resume input format"
+        )
+    evidence = [EvidenceRecord(**item) for item in request["evidence"]]
+    warnings = [message for _, message in _find_numeric_conflicts(evidence)]
+    result = AnalysisResult(
+        schema_version=SCHEMA_VERSION,
+        level=str(request["level"]),
+        candidate_id=str(request["candidate_id"]),
+        resume_reference=str(request["resume_reference"]),
+        evidence=evidence,
+        recommendations=recommendations,
+        warnings=warnings,
+        ats_assessment=ats,
+    )
+    _validate_analysis(result, request["allowed_targets"])
+    return result
+
+
 def run_analysis(
     *,
     candidate: Mapping[str, Any],
@@ -2317,7 +2447,10 @@ def run_analysis(
     if level not in {LEVEL, LEVEL_2}:
         raise ResumeCoreError(f"unsupported analysis level: {level!r}")
     if model is None:
-        model = HermesProxyClient(load_hermes_proxy_config())
+        raise ResumeCoreError(
+            "a Hermes-supplied completion source is required; "
+            "JobQuest must not default to an internal proxy or model"
+        )
 
     data = _candidate_data(candidate)
     resume_reference = str(

@@ -1629,3 +1629,52 @@ def test_model_invocation_uses_existing_contract() -> None:
     assert "KEYWORD_TERMINOLOGY" in prompt
     assert "FORMATTING_PARSING" in prompt
     assert "candidate_support" in prompt
+
+def test_build_and_submit_resume_result_round_trip() -> None:
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=JOBS,
+    )
+    assert request["schema_version"] == "resume.request.v1"
+    assert request["level"] == core.LEVEL
+    assert request["candidate_id"] == "synthetic-candidate-1"
+    assert request["input_format"] == "PLAIN_TEXT"
+    assert request["prompt"]
+    assert request["evidence"]
+
+    result = core.submit_resume_result(
+        request,
+        {"content": json.dumps(_payload())},
+    )
+    direct = core.run_analysis(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=JOBS,
+        model=_FakeModel(_payload()),
+    )
+    assert result.to_dict() == direct.to_dict()
+
+
+def test_submit_rejects_incompletion_or_request_mismatch() -> None:
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=JOBS,
+    )
+    with pytest.raises(core.AnalysisValidationError):
+        core.submit_resume_result(request, {"content": "not json"})
+    with pytest.raises(core.AnalysisValidationError):
+        core.submit_resume_result(
+            request,
+            {
+                "content": json.dumps(
+                    _payload(
+                        ats={
+                            **_payload()["ats"],
+                            "input_format": "DOCX",
+                        }
+                    )
+                )
+            },
+        )

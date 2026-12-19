@@ -13,8 +13,8 @@ Intelligence core:
   current/final evaluations stored in an existing JobQuest run checkpoint.
 
 It does not run discovery, market research, the full pipeline, or any reporting
-workflow.  The default model is the existing Hermes proxy using the Hermes
-selected model; callers/tests may inject an offline completion source.  If
+workflow.  All reasoning and model execution are supplied by Hermes through a
+completion source; the component has no default proxy, broker or model.  If
 resume access is unavailable, the command fails closed and does not fall back
 to profile-only evidence.
 """
@@ -438,11 +438,16 @@ def _candidate_for_core(
     """
 
     result = copy.deepcopy(dict(candidate))
-    section = result.get("candidate") if isinstance(result.get("candidate"), Mapping) else result
-    if not isinstance(section, Mapping):
-        raise ResumeIntelligenceError("candidate profile must contain a candidate mapping")
-    resume = section.get("resume")
-    if not isinstance(resume, Mapping):
+    candidate_section = result.get("candidate")
+    if isinstance(candidate_section, Mapping):
+        section: dict[str, Any] = dict(candidate_section)
+    else:
+        section = dict(result)
+    result["candidate"] = section
+    resume_value = section.get("resume")
+    if isinstance(resume_value, dict):
+        resume = resume_value
+    else:
         resume = {}
         section["resume"] = resume
     resume["file_id"] = resume_reference
@@ -516,8 +521,9 @@ def run_resume_intelligence(
 ) -> core.AnalysisResult:
     """Run the isolated core on explicit, already-collected inputs.
 
-    ``model`` defaults to the existing Hermes proxy with the Hermes-selected
-    model. Tests and offline callers inject a deterministic completion source.
+    ``model`` must be a Hermes-supplied completion source (or an injected
+    offline test double). There is no default proxy or model; JobQuest never
+    selects a provider or executes an LLM.
     ``input_format`` and ``document_structure`` describe the extracted resume
     so the ATS assessment can distinguish document inspection from parser
     validation. ``research_brief`` is validated and converted to verified,
@@ -1238,6 +1244,11 @@ def analyze_resume_intelligence(
     research_source: str | None = None,
     level: str = core.LEVEL,
 ) -> dict[str, Any]:
+    if model is None:
+        raise ResumeIntelligenceError(
+            "a Hermes-supplied completion source is required; "
+            "Resume Intelligence must not default to an internal proxy or model"
+        )
     candidate = _load_yaml_mapping(Path(candidate_path), "candidate profile")
     preferences = _load_yaml_mapping(Path(preferences_path), "preferences")
     allowed_domains = _research_allowed_domains(candidate, preferences)
@@ -1344,6 +1355,28 @@ def analyze_resume_intelligence(
     return payload
 
 
+class _StaticCompletionSource:
+    """Injected completion source for explicit Hermes-supplied JSON."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        self.payload = payload
+
+    def complete(
+        self,
+        prompt: str,
+        *,
+        stage: str,
+        purpose: str,
+    ) -> Mapping[str, Any]:
+        return {
+            "content": json.dumps(self.payload, sort_keys=True),
+            "model": "hermes-supplied",
+            "usage": {},
+            "cost": 0.0,
+            "cost_known": True,
+        }
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -1401,6 +1434,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adjacent-specialisation", action="append", default=None)
     parser.add_argument("--out", type=Path, help="write the Markdown report here")
     parser.add_argument("--json-out", type=Path, help="write the full JSON result here")
+    parser.add_argument(
+        "--completion-json",
+        type=Path,
+        help=(
+            "explicit Hermes-supplied completion JSON; required for direct "
+            "CLI execution because JobQuest must not default to a proxy"
+        ),
+    )
     return parser
 
 
@@ -1427,6 +1468,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ResearchError as exc:
                 raise ResumeIntelligenceError(str(exc)) from exc
             research_source = f"research brief JSON: {args.research_json}"
+
+        if args.completion_json is None:
+            raise ResumeIntelligenceError(
+                "--completion-json is required for direct CLI execution; "
+                "use the Hermes prepare/submit tools for normal operation"
+            )
+        completion_payload = json.loads(args.completion_json.read_text(encoding="utf-8"))
+        if not isinstance(completion_payload, Mapping):
+            raise ResumeIntelligenceError("--completion-json must contain a JSON object")
+        completion_source = _StaticCompletionSource(dict(completion_payload))
 
         candidate = _load_yaml_mapping(args.candidate, "candidate profile")
         preferences = _load_yaml_mapping(args.preferences, "preferences")
@@ -1465,6 +1516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             research_brief=research_brief,
             research_source=research_source,
             level=core.LEVEL if args.level == 1 else core.LEVEL_2,
+            model=completion_source,
         )
         report = payload["report"]
         if args.out is not None:
