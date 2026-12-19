@@ -61,79 +61,23 @@ OAuth consent, token generation, refresh, and live Google API calls remain out
 of scope for offline work; the offline tests verify flow construction and token
 handling with injected flows, not live Google behavior.
 
-## 1b. LLM access via the existing Hermes Nous proxy
+## 1b. Hermes-supplied assessments
 
-JobQuest does not own an LLM provider configuration, model selection, or API
-credential. The operational runner uses the built-in
-`handlers.l2="hermes_proxy"` and `handlers.evaluation="hermes_proxy"` handlers.
-For each run it starts the existing local Hermes Nous proxy with
-`hermes proxy start --provider nous` on `127.0.0.1:8645`, waits for its health
-endpoint, sends the existing L2/evaluation prompts through that
-OpenAI-compatible endpoint, and stops the proxy in a `finally` block. The
-runner refuses to bind a port that is already occupied and never adopts an
-unmanaged proxy.
+JobQuest has no internal model, provider adapter, broker or HTTP proxy. Hermes Agent supplies the structured assessment and any one requested correction. The JobQuest tools prepare deterministic prompts/contracts and evidence, validate the supplied result, persist stage transitions and ledger attempts, and return remaining work.
 
-The proxy carries the existing Hermes Nous OAuth credential. JobQuest sends no
-API key, receives no credential, and stores none. The model name is read from
-the existing Hermes TUI/configuration (`hermes config get model.default`); the
-current fixed selection is `upstage/solar-mini-4-5:free`. JobQuest does not
-select a provider, model, endpoint credential, or fallback model.
+The supported native integration is `plugins/hermes`, manifest name `jobquest`. It registers three discovery tools and four application tools: `jobquest_prepare_resume`, `jobquest_submit_resume`, `jobquest_prepare_assessment`, and `jobquest_submit_assessment`. Resume Intelligence follows the same prepare/submit boundary; direct CLI execution requires an explicit completion and never selects a model by default.
 
-```text
-handlers:
-  l2: hermes_proxy
-  evaluation: hermes_proxy
-```
+For an installed copy outside the checkout, set `JOBQUEST_PLUGIN_ROOT` to the JobQuest repository root. Test installation only in an isolated `HERMES_HOME`; keep it disabled and do not activate it in the user's current Hermes environment without approval. Current verification: package wheel contains the plugin and manifest; a local-Git install and `hermes plugins doctor` passed in an isolated home with 7 registered tools. Remote GitHub install, live model calls and operational discovery/reporting are not verified.
 
-The direct `"nous"` handler spec is removed. A mixed built-in/module handler selection is rejected. Explicit `module:attribute` handlers remain available for callers that supply their own approved completion source; the runner does not add a provider abstraction or model selector.
-
-This proxy is the interim bridge for the direct runner. JobQuest is a separate process, and host-owned `ctx.llm` is used through a registered Hermes plugin/tool. The Stage 1 native plugin is implemented and isolated-tested with a fake `ctx.llm` and disposable PostgreSQL; it is not installed, enabled or trusted in the active Hermes environment and has no live model/fallback verification. Keep the proxy for the direct runner until the native path and fallback are separately verified, and do not change model/provider/fallback settings.
-
-The client sends `temperature: 0`, an optional `max_tokens`, and no
-authorization header. It maps HTTP 4xx/known rejections to provider errors and
-HTTP 5xx/timeouts to uncertain outcomes; the pipeline ledger records unknown
-cost as unknown rather than estimating it. Structured L2/evaluation JSON is
-parsed and schema-validated against the existing contracts before use.
-
-The proxy lifecycle and client are offline-tested with injected transports and
-a fake occupied-port check. A live invocation through the managed proxy uses
-the real Hermes OAuth and `upstage/solar-mini-4-5:free`; the normal pytest
-suite remains hermetic because the Hermes CLI refuses to touch the real auth
-store under `pytest`. Run the explicit live check outside pytest with:
-
-```bash
-python scripts/check_hermes_proxy_live.py
-```
-
-It starts and stops the managed proxy, prints the model/content/usage/cost of
-one request, runs the real L2/final evaluation handlers against a minimal
-fixture, and exits nonzero on any failure. It does not run the full production
-pipeline.
-
-## 1c. Native Hermes plugin (Stage 1)
-
-The thin integration plugin is at `plugins/hermes_broker` (manifest name `jobquest-broker`). It registers one strictly validated tool, `jobquest_run`, and auxiliary tasks `jobquest_l2`/`jobquest_evaluation`. The handler calls the host-owned `ctx.llm.complete_structured(...)` for L2/evaluation/correction and delegates orchestration, validation, persistence and recovery to the existing `scripts.jobquest_run` builder and `scripts.pipeline.run_pipeline`. It does not select providers/models/fallbacks, retry, manage the proxy, or expose database/Sheets/Gmail operations. JobQuest retains business prompts, schemas, validation, correction and persistence logic.
-
-Operator configuration:
-
-- Database: `JOBQUEST_DATABASE_URL` or discrete `JOBQUEST_DB_*` settings; the plugin does not create or drop the database.
-- Configs: defaults to `config/local/candidate.yaml`, `config/local/preferences.yaml`, `references/manifest.yaml`; override only through the documented operator environment/copy if needed.
-- Installed copies outside the repository checkout: set `JOBQUEST_PLUGIN_ROOT` to the JobQuest repository root. Without it, import/registration fails closed with a root-resolution error. This is required repository-root configuration for installed-copy operation.
-- Do not request provider/model/task overrides from the plugin. The host/Hermes owns routing, credentials and model lifecycle.
-
-Use an isolated `HERMES_HOME` and a fake `ctx.llm` for tests. Do not install, enable, trust or activate the plugin in the active Hermes environment under this authorization. Verify with `hermes plugins validate --install-deps` and `hermes plugins doctor`; the plugin has five declared Python dependencies. No live model, provider/fallback, operational discovery, Sheets write or Gmail send has been verified. The direct runner's proxy remains the interim bridge until the native path and fallback are separately verified.
+The PostgreSQL assessment integration tests use a disposable migrated database. They verify current FINAL supersession, actual `llm_calls` ledger attempts, one-correction handling, duplicate replay/idempotency and advisory lock contention/release. No production migration is authorized.
 
 The no-URL identity fix is in `scripts/opportunity_repository.py::resolve_raw_listing`: the identity-review INSERT has five parameters for five placeholders. URL-present linking/source behavior is unchanged. Ambiguous no-URL listings get an open review; repeats reuse the raw/review; a new same-content ingest gets its own review rather than a speculative merge. See `tests/test_postgres_identity_no_url.py`.
 
-## 1d. PostgreSQL 0004, recovery states and run lock
+## 1d. PostgreSQL ledger, recovery states and run lock
 
-Operational persistence uses PostgreSQL migrations `0001`–`0004` (`schema_version: "0004"`). Migration `0004` preserves provider attempts and confirmed rate-limit deferrals on `llm_calls` with `provider`, `logical_call_id`, `attempt`, `error_details`, `retry_after_seconds`, and `next_eligible_at`, and enforces a unique `(scope, logical_call_id, attempt)`.
+Operational PostgreSQL persistence uses migrations `0001`–`0004`. The `llm_calls` table preserves scoped attempts and deferred/invalid-output states. The revised assessment workflow persists Hermes submissions and corrections against this ledger. Tests against disposable PostgreSQL verify an assessment's persisted stage transitions and run-lock behavior; they do not constitute operational or production verification.
 
-- A 429 with a declared reset is recorded as `DEFERRED`; the run returns `Partial` and does not retry early or sleep through the reset. Re-running the same run ID after eligibility records a new attempt and resumes, reusing successful snapshots/checkpoints. Logical call IDs stay stable; attempt 1 may be the logical ID when new, and later attempts are run-scoped so runs cannot collide.
-- Invalid structured L2 output gets one focused correction. The original attempt is `INVALID_OUTPUT`; a successful correction is `SUCCEEDED`. Transport failures, timeouts and 429s are never corrected. Without a correction the opportunity is `Not Evaluated`/`Partial`.
-- `run_request` acquires a PostgreSQL session advisory lock when it owns the connection and uses `PostgresOpportunityRepository`. A contended run exits `5` with `another run is active for run_id ...` and does not invoke the pipeline. The lock is released in `finally`; caller-provided connections and offline paths skip it. Migration processes do not take the lock.
-
-Full offline suite: `864 passed, 12 skipped` with IT DSNs unset. Native plugin unit: `8 passed`; native plugin PostgreSQL integration: `4 passed`; direct PostgreSQL integration: `6 passed` with `0004` applied; no-URL identity regression: `2 passed`. No operational run, live model call, production migration, Sheets write or Gmail send was performed. Production `jobquest` remains at its separately approved version unless `0004` is migrated under separate authorization.
+The full offline suite passes `803 passed, 13 skipped` in both `HERMES_HOME` configurations. Focused disposable PostgreSQL assessment tests: `5 passed`; no-URL identity tests: `2 passed`; Gmail refresh/safety tests: `4 passed`. Pyright configured scope (`scripts`, `plugins/hermes`) reports `0` diagnostics; `pyright scripts tests` reports test-fixture diagnostics outside the configured scope. Production migrations 0001–0004 pass `migrate check`; 0004 schema/index/constraint checks and rollback-safe DML probes pass. No live provider/model/fallback call, Sheets write, or Gmail send was performed.
 
 ## 2. Configuration loading
 

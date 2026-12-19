@@ -2,7 +2,7 @@ schema_version: 1
 references:
 - id: SKILL
   path: .agents/skills/jobquest/SKILL.md
-  hash: f85a7902f42115e099574503d50812758df1a53f9c989588eb8b7b8824cbb527
+  hash: eaa02d6d95da834eda65f6c8584b6300513a12dafe6083c1e2a8408eadb5fd1f
   stages:
   - l1
   - l2
@@ -55,7 +55,7 @@ references:
   mandatory: true
 - id: configuration
   path: .agents/skills/jobquest/references/configuration.md
-  hash: 363107b58196b9a6a268085718711ff2f5db013d581ec68f5492ae39dadd73d4
+  hash: 300b235a17587194f70d5822ada8db4353e475d4a870059cfefa0c5b7f23b0cf
   stages:
   - l1
   - l2
