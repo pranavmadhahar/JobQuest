@@ -1,7 +1,7 @@
 """Disposable PostgreSQL integration tests for the assessment foundation.
 
 Set JOBQUEST_IT_DATABASE_URL to a disposable database with migrations
-0001-0005 applied. The test never targets the production jobquest database and
+0001-0007 applied. The test never targets the production jobquest database and
 does not ingest historical data.
 """
 
@@ -108,11 +108,13 @@ def test_work_item_and_terminal_result_are_independent_in_postgres() -> None:
             stage="L2",
             status="ASSESSED",
             completed_at="2026-12-19T00:00:00Z",
+            raw_listing_ids=["raw-a", "raw-b"],
         )
         repo.record_work_item(item)
         stored_item = repo.get_work_item(run_id, opportunity_id, "L2")
         assert stored_item is not None
         assert stored_item.status == "ASSESSED"
+        assert stored_item.raw_listing_ids == ["raw-a", "raw-b"]
         assert repo.current_assessment_result(
             opportunity_id, "candidate-1", "policy-1"
         ) is None
@@ -264,6 +266,44 @@ def test_work_item_reopen_clears_completed_at_in_postgres() -> None:
         assert stored is not None
         assert stored.status == "PENDING"
         assert stored.completed_at is None
+
+
+def test_identity_reconciliation_work_item_persists_raw_scope_in_postgres() -> None:
+    run_id = _unique("run")
+    opportunity_id = _unique("opportunity")
+    with psycopg.connect(DSN) as connection:
+        _ensure_opportunity(connection, opportunity_id)
+        repo = PostgresAssessmentRepository(connection)
+        item = AssessmentWorkItem(
+            run_id=run_id,
+            opportunity_id=opportunity_id,
+            stage="IDENTITY_RECONCILIATION",
+            status="UNRESOLVED_IDENTITY",
+            raw_listing_ids=["raw-1", "raw-2"],
+        )
+        repo.record_work_item(item)
+        stored = repo.get_work_item(
+            run_id, opportunity_id, "IDENTITY_RECONCILIATION"
+        )
+        assert stored is not None
+        assert stored.status == "UNRESOLVED_IDENTITY"
+        assert stored.raw_listing_ids == ["raw-1", "raw-2"]
+
+        resolved = AssessmentWorkItem(
+            run_id=run_id,
+            opportunity_id=opportunity_id,
+            stage="IDENTITY_RECONCILIATION",
+            status="RESOLVED",
+            completed_at="2026-12-19T01:00:00Z",
+            raw_listing_ids=["raw-1", "raw-2"],
+        )
+        repo.record_work_item(resolved)
+        stored = repo.get_work_item(
+            run_id, opportunity_id, "IDENTITY_RECONCILIATION"
+        )
+        assert stored is not None
+        assert stored.status == "RESOLVED"
+        assert stored.completed_at
 
 
 def test_database_constraints_reject_invalid_terminal_rows() -> None:

@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .schemas import (
+    JOBQUEST_ASSESSMENT_STATUS,
     JOBQUEST_PREPARE_ASSESSMENT,
     JOBQUEST_SUBMIT_ASSESSMENT,
 )
@@ -507,6 +508,24 @@ def build_handlers(state):
                 "An unexpected error occurred while submitting assessments."
             )
 
+    def jobquest_assessment_status(args: dict, **kwargs) -> str:
+        """Read durable assessment scope and work status without writes."""
+
+        try:
+            required = ("run_id",)
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required status fields: " + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli("assessment.status", args)
+            return _assessment_response("jobquest_assessment_status", cli_response)
+        except Exception:
+            return _error(
+                "An unexpected error occurred while reading assessment status."
+            )
+
     return {
         "jobquest_search": jobquest_search,
         "jobquest_resume": jobquest_resume,
@@ -515,4 +534,5 @@ def build_handlers(state):
         "jobquest_submit_resume": jobquest_submit_resume,
         "jobquest_prepare_assessment": jobquest_prepare_assessment,
         "jobquest_submit_assessment": jobquest_submit_assessment,
+        "jobquest_assessment_status": jobquest_assessment_status,
     }

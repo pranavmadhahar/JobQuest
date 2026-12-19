@@ -34,6 +34,36 @@ def make_request(operation, payload):
     }
 
 
+def test_assessment_status_cli_operation_is_read_only(monkeypatch):
+    from scripts import jobquest_cli
+
+    calls = []
+
+    def fake_status(payload):
+        calls.append(payload)
+        return {
+            "ok": True,
+            "run_id": payload["run_id"],
+            "status": "Partial",
+            "counts": {"remaining_work_items": 3},
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.assessment_workflow,
+        "assessment_status",
+        fake_status,
+    )
+    response, exit_code = handle_request(
+        make_request("assessment.status", {"run_id": "status-run"})
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"]["status"] == "Partial"
+    assert response["result"]["counts"]["remaining_work_items"] == 3
+    assert calls == [{"run_id": "status-run"}]
+
+
 def test_initial_planning_request():
     response, exit_code = handle_request(
         make_request(

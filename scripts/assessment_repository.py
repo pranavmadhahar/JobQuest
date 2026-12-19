@@ -20,6 +20,7 @@ import dataclasses
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -424,7 +425,20 @@ class JsonAssessmentRepository:
         self.protections: dict[tuple[str, str], RunProtection] = {}
         self.reconciliations: dict[str, RunReconciliation] = {}
         self._next_id = 1
+        self._save_depth = 0
         self._load()
+
+    @contextmanager
+    def deferred_save(self):
+        """Batch persistence for bulk writes so large scopes do not rewrite."""
+
+        self._save_depth += 1
+        try:
+            yield
+        finally:
+            self._save_depth -= 1
+            if self._save_depth == 0:
+                self.save()
 
     def _load(self) -> None:
         if not self.path.is_file():
@@ -750,6 +764,8 @@ class JsonAssessmentRepository:
         return self.reconciliations.get(run_id)
 
     def save(self) -> None:
+        if self._save_depth:
+            return
         payload = {
             "l1_results": [item.to_dict() for item in self.l1_results],
             "l2_results": [item.to_dict() for item in self.l2_results],
@@ -1264,17 +1280,19 @@ class PostgresAssessmentRepository:
             """
             INSERT INTO assessment_work_items (
                 run_id, opportunity_id, stage, status, attempt_count,
-                last_error, blocked_reason, updated_at, completed_at
+                last_error, blocked_reason, updated_at, completed_at,
+                raw_listing_ids
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, now(), %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, now(), %s, %s::jsonb)
             ON CONFLICT (run_id, opportunity_id, stage) DO UPDATE SET
                 status = EXCLUDED.status,
                 attempt_count = EXCLUDED.attempt_count,
                 last_error = EXCLUDED.last_error,
                 blocked_reason = EXCLUDED.blocked_reason,
+                raw_listing_ids = EXCLUDED.raw_listing_ids,
                 updated_at = now(),
                 completed_at = CASE
-                    WHEN EXCLUDED.status = 'ASSESSED'
+                    WHEN EXCLUDED.status IN ('ASSESSED', 'RESOLVED')
                         THEN EXCLUDED.completed_at
                     ELSE NULL
                 END
@@ -1289,6 +1307,7 @@ class PostgresAssessmentRepository:
                 item.last_error or None,
                 item.blocked_reason or None,
                 item.completed_at,
+                _json(item.raw_listing_ids),
             ),
         )
         if row is None:
@@ -1296,7 +1315,7 @@ class PostgresAssessmentRepository:
                 "assessment work item upsert returned no row"
             )
         item.updated_at = self._timestamp_text(row["updated_at"])
-        if item.status == "ASSESSED":
+        if item.status in {"ASSESSED", "RESOLVED"}:
             item.completed_at = self._timestamp_text(row["completed_at"])
         return item
 
@@ -1353,6 +1372,12 @@ class PostgresAssessmentRepository:
             ),
             completed_at=PostgresAssessmentRepository._optional_timestamp_text(
                 row.get("completed_at")
+            ),
+            raw_listing_ids=list(
+                PostgresAssessmentRepository._json_value(
+                    row.get("raw_listing_ids")
+                )
+                or []
             ),
         )
 

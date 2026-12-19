@@ -667,6 +667,16 @@ def _merge_raw_listing_result(
     return merged
 
 
+def _opportunity_key(raw: Mapping[str, Any]) -> str:
+    """Stable identity key shared by opportunity creation and resolution."""
+
+    if raw.get("canonical_url"):
+        return "url:" + str(raw.get("canonical_url") or "").casefold()
+    if raw.get("source_posting_id"):
+        return "posting:" + str(raw.get("source_posting_id") or "").casefold()
+    return "content:" + str(raw.get("content_hash") or "")
+
+
 def _ensure_opportunity(
     repository: Any,
     raw: Mapping[str, Any],
@@ -1097,6 +1107,7 @@ def run_pipeline(
     allow_offline_handlers: bool = False,
     allow_missing_assessments: bool = False,
     assessment_submissions: Sequence[Mapping[str, Any]] | None = None,
+    scope_to_input_raw_listings: bool = False,
 ) -> PipelineResult:
     """Run the operational pipeline with validated persistence dependencies.
 
@@ -1126,6 +1137,7 @@ def run_pipeline(
                 allow_offline_handlers=allow_offline_handlers,
                 allow_missing_assessments=allow_missing_assessments,
                 assessment_submissions=assessment_submissions,
+                scope_to_input_raw_listings=scope_to_input_raw_listings,
             )
         except LLMCallDeferred as exc:
             result = _deferred_partial_result(
@@ -1166,6 +1178,7 @@ def _run_pipeline_impl(
     allow_offline_handlers: bool = False,
     allow_missing_assessments: bool = False,
     assessment_submissions: Sequence[Mapping[str, Any]] | None = None,
+    scope_to_input_raw_listings: bool = False,
 ) -> PipelineResult:
     """Run the frozen pipeline and return counts/status/checklist."""
 
@@ -1268,12 +1281,7 @@ def _run_pipeline_impl(
     # merges of same title/company/location listings with different content.
     opportunity_by_key: dict[str, str] = {}
     for raw in saved_raw:
-        if raw.get("canonical_url"):
-            key = "url:" + str(raw.get("canonical_url") or "").casefold()
-        elif raw.get("source_posting_id"):
-            key = "posting:" + str(raw.get("source_posting_id") or "").casefold()
-        else:
-            key = "content:" + str(raw.get("content_hash") or "")
+        key = _opportunity_key(raw)
         linked_id = str(raw.get("linked_opportunity_id") or "")
         if linked_id:
             # A retry of an already-persisted raw listing must reuse the
@@ -1333,18 +1341,62 @@ def _run_pipeline_impl(
 
     stages["discovery"] = "completed"
 
-    # Identity resolution and opportunity creation.
+    identity_candidates_by_raw: dict[str, list[str]] = {}
     for raw in saved_raw:
         decision = repository.resolve_raw_listing(raw["raw_listing_id"])
         raw["identity_status"] = decision.status
+        identity_candidates_by_raw[raw["raw_listing_id"]] = list(
+            decision.candidates
+        )
         if decision.status == "linked":
+            linked_id = str(decision.opportunity_id or "")
+            if linked_id and repository.get_opportunity(linked_id) is None:
+                # A resolver candidate that is not persisted (for example a
+                # provisional content match) must not produce a second
+                # opportunity for an identity the resolver already linked.
+                key = _opportunity_key(raw)
+                fallback_id = opportunity_by_key.get(key)
+                if fallback_id:
+                    linked_id = str(fallback_id)
+            if linked_id:
+                raw["linked_opportunity_id"] = linked_id
             opportunity_id = _ensure_opportunity(repository, raw)
             if opportunity_id:
                 raw["linked_opportunity_id"] = opportunity_id
                 raw["identity_status"] = "linked"
     stages["identity"] = "completed"
 
-    opportunities = repository.list_opportunities()
+    raw_listing_provenance = [
+        {
+            "raw_listing_id": str(raw.get("raw_listing_id") or ""),
+            "opportunity_id": str(raw.get("linked_opportunity_id") or ""),
+            "identity_status": str(raw.get("identity_status") or "unidentified"),
+            "source_id": str(raw.get("source_id") or ""),
+            "source_posting_id": str(raw.get("source_posting_id") or ""),
+            "canonical_url": str(raw.get("canonical_url") or ""),
+            "candidate_opportunity_ids": identity_candidates_by_raw.get(
+                str(raw.get("raw_listing_id") or ""), []
+            ),
+        }
+        for raw in saved_raw
+    ]
+    scoped_opportunity_ids = sorted(
+        {
+            item["opportunity_id"]
+            for item in raw_listing_provenance
+            if item["identity_status"] == "linked" and item["opportunity_id"]
+        }
+    )
+    all_opportunities = repository.list_opportunities()
+    if scope_to_input_raw_listings:
+        scope_ids = set(scoped_opportunity_ids)
+        opportunities = [
+            item
+            for item in all_opportunities
+            if str(item.get("opportunity_id") or "") in scope_ids
+        ]
+    else:
+        opportunities = all_opportunities
     evaluations: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
     tracker_rows: list[list[Any]] = []
@@ -2254,9 +2306,16 @@ def _run_pipeline_impl(
         mandatory_pending = (
             bool(retain_missing_final or preliminary_pending) or mandatory_failed
         )
-        save_checkpoint("Partial")
-
-    # Recompute after the loop so a resumed run with all opportunities
+        # Prepare-only runs do not call a model or accept stage submissions.
+        # Their repositories persist the deterministic L1/scope state directly,
+        # and the complete checkpoint is written once after the loop; writing a
+        # full growing snapshot for every opportunity makes large scopes O(n²).
+        if not (
+            allow_missing_assessments
+            and scope_to_input_raw_listings
+            and not submission_mode
+        ):
+            save_checkpoint("Partial")
     # already finalized still reports restored mandatory work accurately.
     mandatory_pending = (
         bool(retain_missing_final or preliminary_pending) or mandatory_failed
@@ -2285,16 +2344,20 @@ def _run_pipeline_impl(
 
     decisions = [dict(item) for item in decisions]
     counts = derive_counts(decisions, evaluations)
-    material_unresolved_identity = bool(
-        repository.has_material_unresolved_identity()
-        if callable(getattr(repository, "has_material_unresolved_identity", None))
-        else any(
-            raw.get("identity_status") in {"ambiguous", "unidentified"}
-            for raw in saved_raw
-        )
-    ) or any(
+    unresolved_in_scope = any(
         raw.get("identity_status") in {"ambiguous", "unidentified"}
         for raw in saved_raw
+    )
+    material_unresolved_identity = (
+        unresolved_in_scope
+        if scope_to_input_raw_listings
+        else bool(
+            repository.has_material_unresolved_identity()
+            if callable(
+                getattr(repository, "has_material_unresolved_identity", None)
+            )
+            else unresolved_in_scope
+        ) or unresolved_in_scope
     )
     # Coverage is restored from checkpoints on resume. Reconcile it with the
     # current opportunity state so a successful submission clears its stale
@@ -2359,6 +2422,28 @@ def _run_pipeline_impl(
         "valid_raw_listings": len(saved_raw),
         "invalid_raw_listings": list(invalid_raw_listings),
         "confirmed_opportunities": len(opportunities),
+        "scope_opportunity_ids": [
+            opportunity["opportunity_id"] for opportunity in opportunities
+        ],
+        "scoped_unique_opportunity_ids": scoped_opportunity_ids,
+        "raw_listing_provenance": raw_listing_provenance,
+        "raw_listing_ids": [
+            item["raw_listing_id"] for item in raw_listing_provenance
+        ],
+        "unresolved_identity_count": sum(
+            1
+            for item in raw_listing_provenance
+            if item["identity_status"] in {"ambiguous", "unidentified"}
+        ),
+        "duplicate_raw_listing_count": max(
+            0,
+            sum(
+                1
+                for item in raw_listing_provenance
+                if item["identity_status"] == "linked"
+            )
+            - len(scoped_opportunity_ids),
+        ),
         "missing_l1": missing_l1,
         "missing_l2_for_passed": missing_l2,
         "missing_decisions": missing_decisions,

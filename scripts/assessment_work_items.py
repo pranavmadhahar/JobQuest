@@ -18,11 +18,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-WORK_ITEM_STAGES = ("L2", "PRELIMINARY", "FINAL")
+WORK_ITEM_STAGES = (
+    "L2",
+    "PRELIMINARY",
+    "FINAL",
+    "IDENTITY_RECONCILIATION",
+)
 WORK_ITEM_STATUSES = (
     "PENDING",
     "IN_PROGRESS",
     "ASSESSED",
+    "RESOLVED",
     "PENDING_RESEARCH",
     "RETRYABLE",
     "FAILED",
@@ -62,8 +68,10 @@ class AssessmentWorkItem:
     blocked_reason: str = ""
     updated_at: str = ""
     completed_at: str | None = None
+    raw_listing_ids: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.raw_listing_ids = list(dict.fromkeys(self.raw_listing_ids or []))
         if self.stage not in WORK_ITEM_STAGES:
             raise AssessmentValidationError(
                 f"invalid assessment work-item stage: {self.stage!r}"
@@ -74,11 +82,11 @@ class AssessmentWorkItem:
             )
         if self.attempt_count < 0:
             raise AssessmentValidationError("attempt_count cannot be negative")
-        if self.status == "ASSESSED" and not self.completed_at:
+        if self.status in {"ASSESSED", "RESOLVED"} and not self.completed_at:
             raise AssessmentValidationError(
-                "an ASSESSED work item requires completed_at"
+                f"a {self.status} work item requires completed_at"
             )
-        if self.status != "ASSESSED":
+        if self.status not in {"ASSESSED", "RESOLVED"}:
             self.completed_at = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,6 +100,7 @@ class AssessmentWorkItem:
             "blocked_reason": self.blocked_reason,
             "updated_at": self.updated_at,
             "completed_at": self.completed_at,
+            "raw_listing_ids": list(self.raw_listing_ids),
         }
 
     @classmethod
@@ -106,6 +115,7 @@ class AssessmentWorkItem:
             blocked_reason=str(data.get("blocked_reason") or ""),
             updated_at=str(data.get("updated_at") or ""),
             completed_at=data.get("completed_at"),
+            raw_listing_ids=list(data.get("raw_listing_ids") or []),
         )
 
 

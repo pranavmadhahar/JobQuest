@@ -15,7 +15,10 @@ from typing import Any
 
 import pytest
 
+from scripts import assessment_workflow
 from scripts.assessment_workflow import prepare_assessment, submit_assessment
+from scripts.assessment_repository import JsonAssessmentRepository
+from scripts.opportunity_repository import JsonOpportunityRepository
 
 
 MANIFEST = Path(__file__).resolve().parents[1] / "references" / "manifest.yaml"
@@ -144,6 +147,178 @@ def _prepare_one() -> tuple[dict[str, Any], str, dict[str, Any]]:
     return payload, opportunity_id, prepared
 
 
+def test_prepare_persists_work_for_all_1108_unique_opportunities() -> None:
+    raw_listings = [_raw(f"scope-{index:04d}") for index in range(1108)]
+    prepared = prepare_assessment(_payload("run-1108", raw_listings))
+
+    assert prepared["ok"], prepared.get("error")
+    assert prepared["scope"]["raw_record_count"] == 1108
+    assert prepared["scope"]["unique_opportunity_count"] == 1108
+    assert prepared["counts"]["total_work_items"] == 1108
+    assert prepared["counts"]["remaining_work_items"] == 1108
+    assert len(prepared["work_items"]) == 1108
+    assert {
+        item["opportunity_id"] for item in prepared["work_items"]
+    } == set(prepared["scope"]["opportunity_ids"])
+    assert len(prepared["required_submission_ids"]) == 1108
+
+    repository = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    stored = repository.list_work_items("run-1108")
+    assert len(stored) == 1108
+    assert all(item.stage == "L2" and item.status == "PENDING" for item in stored)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_assessment_outcome", "extra"),
+    [
+        (
+            "EXCLUDE",
+            "NOT_SUITABLE",
+            {
+                "exclusion_rule_id": "L2_RULE_TEST",
+                "exclusion_reason_codes": ["documented_requirement"],
+            },
+        ),
+        (
+            "DEFER",
+            "INSUFFICIENT_INFORMATION",
+            {
+                "processing_reason": "material job information is missing",
+                "missing_information": ["required qualification details"],
+            },
+        ),
+    ],
+)
+def test_nonretain_l2_outcomes_have_durable_terminal_work(
+    outcome: str,
+    expected_assessment_outcome: str,
+    extra: dict[str, Any],
+) -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    l2 = {
+        "opportunity_id": opportunity_id,
+        "outcome": outcome,
+        "evidence": {"basis": "synthetic_test", "source": "job_description"},
+        **extra,
+    }
+
+    submitted = _submit(
+        payload,
+        [
+            {
+                "opportunity_id": opportunity_id,
+                "l2": l2,
+                "preliminary": None,
+                "final": None,
+                "correction_attempt": 0,
+            }
+        ],
+    )
+
+    assert submitted["ok"], submitted.get("error")
+    assert submitted["status"] == "ReadyToFinalize"
+    assert submitted["counts"]["terminal_assessments"] == 1
+    assert submitted["counts"]["remaining_assessments"] == 0
+    l2_item = next(
+        item
+        for item in submitted["all_work_items"]
+        if item["opportunity_id"] == opportunity_id and item["stage"] == "L2"
+    )
+    assert l2_item["status"] == "ASSESSED"
+    results = json.loads(
+        (Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json").read_text()
+    )["assessment_results"]
+    current = next(item for item in results if item["is_current"])
+    assert current["assessment_outcome"] == expected_assessment_outcome
+    assert current["evidence"]["source"] == "L2"
+
+
+
+def test_prepare_deduplicates_work_but_preserves_duplicate_raw_provenance() -> None:
+    first = _raw("same-job", title="Engineer")
+    second = dict(first)
+    second["source_id"] = "another-source"
+    prepared = prepare_assessment(
+        _payload("run-duplicate-provenance", [first, second])
+    )
+
+    assert prepared["ok"], prepared.get("error")
+    assert prepared["scope"]["raw_record_count"] == 2
+    assert prepared["scope"]["unique_opportunity_count"] == 1
+    assert prepared["counts"]["total_work_items"] == 1
+    assert len(prepared["work_items"]) == 1
+    assert len(prepared["work_items"][0]["raw_listing_ids"]) == 2
+    assert len(set(prepared["work_items"][0]["raw_listing_ids"])) == 2
+    assert len(prepared["scope"]["raw_listing_ids"]) == 2
+
+
+def test_ambiguous_identity_creates_reconciliation_work_item(tmp_path: Path) -> None:
+    opportunity_path = tmp_path / "opportunities.json"
+    opportunities = JsonOpportunityRepository(opportunity_path)
+    for index in range(2):
+        opportunity_id = f"candidate-{index}"
+        opportunities.upsert_opportunity(
+            {
+                "opportunity_id": opportunity_id,
+                "job_title": "Engineer",
+                "company": "Acme",
+                "location": "Remote",
+                "description": "Python FastAPI PostgreSQL",
+                "canonical_url": f"https://example.com/existing/{index}",
+            }
+        )
+        opportunities.add_alias(
+            opportunity_id,
+            "canonical_url",
+            f"https://example.com/existing/{index}",
+        )
+
+    raw = _raw("ambiguous", title="Engineer")
+    for key in (
+        "job_url",
+        "canonical_url",
+        "source_job_id",
+        "source_posting_id",
+    ):
+        raw.pop(key, None)
+    payload = _payload("run-ambiguous-work", [raw])
+    prepared = prepare_assessment(payload)
+
+    assert prepared["ok"], prepared.get("error")
+    assert prepared["scope"]["unresolved_identity_count"] == 1
+    reconciliation = [
+        item for item in prepared["work_items"]
+        if item["stage"] == "IDENTITY_RECONCILIATION"
+    ]
+    assert len(reconciliation) == 1
+    assert reconciliation[0]["status"] == "UNRESOLVED_IDENTITY"
+    assert len(reconciliation[0]["raw_listing_ids"]) == 1
+    assert reconciliation[0]["candidate_opportunity_ids"]
+    assert not [
+        item for item in prepared["work_items"]
+        if item["stage"] == "L2"
+    ]
+
+
+def test_submit_rejects_raw_batch_outside_prepared_scope() -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    changed = dict(payload["raw_listings"][0])
+    changed["description"] = "different job description"
+    result = _submit(
+        {**payload, "raw_listings": [changed]},
+        [{"opportunity_id": opportunity_id, "l2": _l2(opportunity_id)}],
+    )
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "SCOPE_MISMATCH"
+    status = assessment_workflow.assessment_status({"run_id": payload["run_id"]})
+    assert status["ok"] is True
+    assert status["counts"]["remaining_work_items"] == 1
+
+
+
 def test_prepare_returns_deterministic_final_work_item() -> None:
     _, opportunity_id, prepared = _prepare_one()
     stages = [item["stage"] for item in prepared["work_items"]]
@@ -153,6 +328,11 @@ def test_prepare_returns_deterministic_final_work_item() -> None:
         f"l2:{opportunity_id}:policy"
     )
     assert prepared["work_items"][0]["correction_bound"] == 1
+    assert prepared["counts"]["total_work_items"] == 1
+    assert prepared["counts"]["remaining_work_items"] == 1
+    assert prepared["required_submission_ids"] == [
+        prepared["work_items"][0]["logical_call_id"]
+    ]
     assert prepared["next_action"] == "submit"
 
 
@@ -176,6 +356,9 @@ def test_full_prepare_l2_preliminary_final_workflow_and_supersession() -> None:
     assert prelim["ok"], prelim.get("error")
     assert prelim["status"] == "Partial"
     assert [item["stage"] for item in prelim["work_items"]] == ["FINAL"]
+    assert prelim["counts"]["total_work_items"] == 3
+    assert prelim["counts"]["remaining_work_items"] == 1
+    assert len(prelim["required_submission_ids"]) == 1
 
     final = _submit(
         payload,
@@ -190,10 +373,20 @@ def test_full_prepare_l2_preliminary_final_workflow_and_supersession() -> None:
         ],
     )
     assert final["ok"], final.get("error")
-    assert final["status"] == "Completed"
+    assert final["status"] == "ReadyToFinalize"
+    assert final["pipeline_status"] == "Completed"
     assert final["work_items"] == []
+    assert final["counts"]["remaining_work_items"] == 0
+    assert final["counts"]["remaining_assessments"] == 0
+    assert final["counts"]["terminal_assessments"] == 1
     assert final["coverage"]["missing_l2_for_passed"] == []
     assert final["coverage"]["retain_missing_final_evaluation"] == []
+
+    status = assessment_workflow.assessment_status({"run_id": payload["run_id"]})
+    assert status["ok"] is True
+    assert status["status"] == "ReadyToFinalize"
+    assert status["counts"]["remaining_work_items"] == 0
+    assert status["counts"]["remaining_assessments"] == 0
 
     assessments = json.loads(
         (Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json").read_text()
@@ -262,7 +455,9 @@ def test_invalid_initial_final_returns_correction_request_then_correction_succee
         ],
     )
     assert corrected["ok"], corrected.get("error")
-    assert corrected["status"] == "Completed"
+    assert corrected["status"] == "ReadyToFinalize"
+    assert corrected["counts"]["remaining_work_items"] == 0
+    assert corrected["counts"]["remaining_assessments"] == 0
 
     ledger = json.loads(
         (Path(os.environ["JOBQUEST_DATA_DIR"]) / "ledger.json").read_text()
@@ -398,7 +593,12 @@ def test_duplicate_replay_is_idempotent_and_does_not_add_attempt() -> None:
             }
         ],
     )
-    assert first["ok"] and first["status"] == "Completed"
+    assert (
+        first["ok"]
+        and first["status"] == "ReadyToFinalize"
+        and first["counts"]["remaining_work_items"] == 0
+        and first["counts"]["remaining_assessments"] == 0
+    )
 
     replay = _submit(
         payload,
@@ -412,7 +612,7 @@ def test_duplicate_replay_is_idempotent_and_does_not_add_attempt() -> None:
             }
         ],
     )
-    assert replay["ok"] and replay["status"] == "Completed"
+    assert replay["ok"] and replay["status"] == "ReadyToFinalize"
 
     ledger = json.loads(
         (Path(os.environ["JOBQUEST_DATA_DIR"]) / "ledger.json").read_text()

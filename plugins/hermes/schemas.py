@@ -152,6 +152,25 @@ JOBQUEST_SUBMIT_ASSESSMENT = {
 }
 
 
+JOBQUEST_ASSESSMENT_STATUS = {
+    "name": "jobquest_assessment_status",
+    "description": (
+        "Read the durable work-item and canonical-assessment status for a "
+        "prepared JobQuest scope. Returns raw/opportunity scope, required and "
+        "remaining work, unresolved identities, and reconciliation status. "
+        "This tool is read-only and cannot finalize or claim completion."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "scope_id": {"type": "string"},
+        },
+        "required": ["run_id"],
+    },
+}
+
+
 JOBQUEST_PREPARE_RESUME = {
     "name": "jobquest_prepare_resume",
     "description": (

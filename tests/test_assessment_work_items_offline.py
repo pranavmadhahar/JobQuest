@@ -256,6 +256,14 @@ def test_json_repository_round_trips_work_items_results_protections_and_reconcil
         path = Path(tmp) / "assessments.json"
         repo = JsonAssessmentRepository(path)
         item = _work_item()
+        item.raw_listing_ids = ["raw-a", "raw-b"]
+        identity_item = AssessmentWorkItem(
+            run_id=RUN_ID,
+            opportunity_id="opportunity-identity",
+            stage="IDENTITY_RECONCILIATION",
+            status="UNRESOLVED_IDENTITY",
+            raw_listing_ids=["raw-unresolved"],
+        )
         result = _result(outcome="NOT_SUITABLE")
         protection = RunProtection(
             run_id=RUN_ID,
@@ -273,15 +281,22 @@ def test_json_repository_round_trips_work_items_results_protections_and_reconcil
         )
 
         repo.record_work_item(item)
+        repo.record_work_item(identity_item)
         repo.record_assessment_result(result)
         protection.assessment_id = result.assessment_id
         repo.protect_assessment(protection)
         repo.record_reconciliation(reconciliation)
 
         reloaded = JsonAssessmentRepository(path)
-        assert reloaded.get_work_item(
+        stored_work_item = reloaded.get_work_item(
             RUN_ID, "opportunity-1", "L2"
-        ) == item
+        )
+        assert stored_work_item == item
+        assert reloaded.get_work_item(
+            RUN_ID, "opportunity-identity", "IDENTITY_RECONCILIATION"
+        ) == identity_item
+        assert stored_work_item is not None
+        assert stored_work_item.raw_listing_ids == ["raw-a", "raw-b"]
         assert reloaded.current_assessment_result(
             "opportunity-1", CANDIDATE_ID, POLICY_ID
         ) == result

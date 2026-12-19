@@ -310,6 +310,35 @@ def test_submit_assessment_schema_requires_context_used_by_workflow():
     }
 
 
+def test_assessment_status_tool_is_read_only_cli_bridge(monkeypatch):
+    calls = []
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+        return cli_success(
+            {
+                "status": "Partial",
+                "counts": {
+                    "remaining_work_items": 4,
+                    "remaining_assessments": 4,
+                },
+                "next_action": "submit",
+            }
+        )
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+    handlers = tools.build_handlers(FakeState())
+    response = json.loads(
+        handlers["jobquest_assessment_status"]({"run_id": "status-run"})
+    )
+
+    assert response["operation"] == "jobquest_assessment_status"
+    assert response["status"] == "Partial"
+    assert response["counts"]["remaining_work_items"] == 4
+    assert calls == [("assessment.status", {"run_id": "status-run"})]
+    assert schemas.JOBQUEST_ASSESSMENT_STATUS["parameters"]["required"] == ["run_id"]
+
+
 def test_submit_assessment_rejects_missing_context_before_cli(monkeypatch):
     calls = []
 

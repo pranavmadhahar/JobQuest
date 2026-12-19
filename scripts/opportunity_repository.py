@@ -13,6 +13,7 @@ import json
 import os
 import re
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -568,8 +569,21 @@ class JsonOpportunityRepository:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self._repository = InMemoryOpportunityRepository()
+        self._save_depth = 0
         if self.path.exists():
             self._load()
+
+    @contextmanager
+    def deferred_save(self):
+        """Batch JSON mutations into one atomic replacement."""
+
+        self._save_depth += 1
+        try:
+            yield
+        finally:
+            self._save_depth -= 1
+            if self._save_depth == 0:
+                self._save()
 
     def _load(self) -> None:
         try:
@@ -611,6 +625,8 @@ class JsonOpportunityRepository:
         )
 
     def _save(self) -> None:
+        if self._save_depth:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "raw_listings": self._repository.raw_listings,

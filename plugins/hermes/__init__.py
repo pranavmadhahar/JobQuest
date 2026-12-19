@@ -56,3 +56,10 @@ def register(ctx):
         schema=schemas.JOBQUEST_SUBMIT_ASSESSMENT,
         handler=handlers["jobquest_submit_assessment"],
     )
+
+    ctx.register_tool(
+        name="jobquest_assessment_status",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_ASSESSMENT_STATUS,
+        handler=handlers["jobquest_assessment_status"],
+    )

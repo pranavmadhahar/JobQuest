@@ -10,3 +10,4 @@ provides_tools:
   - jobquest_submit_resume
   - jobquest_prepare_assessment
   - jobquest_submit_assessment
+  - jobquest_assessment_status
