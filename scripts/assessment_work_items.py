@@ -284,6 +284,133 @@ class RunProtection:
 
 
 @dataclass
+class RunCompletionLedger:
+    """Authoritative snapshot written only by the designated finalize path."""
+
+    run_id: str
+    status: str = "COMPLETE"
+    finalized_at: str = ""
+    declared_unique_count: int = 0
+    preserved_count: int = 0
+    newly_assessed_count: int = 0
+    terminal_assessed_count: int = 0
+    pending_count: int = 0
+    failed_count: int = 0
+    blocked_count: int = 0
+    unresolved_identity_count: int = 0
+    duplicate_nonjob_invalid_count: int = 0
+    detailed_final_count: int = 0
+    assessment_status: str = "COMPLETE"
+    dimensions: dict[str, Any] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    run_summary: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.run_id:
+            raise AssessmentValidationError("run_id is required")
+        if self.status != "COMPLETE":
+            raise AssessmentValidationError("completion ledger must be COMPLETE")
+        if self.assessment_status != "COMPLETE":
+            raise AssessmentValidationError(
+                "completion ledger requires assessment_status COMPLETE"
+            )
+        for name in (
+            "declared_unique_count",
+            "preserved_count",
+            "newly_assessed_count",
+            "terminal_assessed_count",
+            "pending_count",
+            "failed_count",
+            "blocked_count",
+            "unresolved_identity_count",
+            "duplicate_nonjob_invalid_count",
+            "detailed_final_count",
+        ):
+            if int(getattr(self, name)) < 0:
+                raise AssessmentValidationError(f"{name} cannot be negative")
+        if self.preserved_count + self.newly_assessed_count != (
+            self.terminal_assessed_count
+        ):
+            raise AssessmentValidationError(
+                "completion ledger preserved + newly assessed must equal terminal"
+            )
+        if self.declared_unique_count != self.terminal_assessed_count:
+            raise AssessmentValidationError(
+                "completion ledger requires terminal coverage of declared scope"
+            )
+        if any(
+            getattr(self, name) != 0
+            for name in (
+                "pending_count",
+                "failed_count",
+                "blocked_count",
+                "unresolved_identity_count",
+                "duplicate_nonjob_invalid_count",
+            )
+        ):
+            raise AssessmentValidationError(
+                "completion ledger cannot retain unresolved work or invalid records"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "status": self.status,
+            "finalized_at": self.finalized_at,
+            "declared_unique_count": self.declared_unique_count,
+            "preserved_count": self.preserved_count,
+            "newly_assessed_count": self.newly_assessed_count,
+            "terminal_assessed_count": self.terminal_assessed_count,
+            "pending_count": self.pending_count,
+            "failed_count": self.failed_count,
+            "blocked_count": self.blocked_count,
+            "unresolved_identity_count": self.unresolved_identity_count,
+            "duplicate_nonjob_invalid_count": (
+                self.duplicate_nonjob_invalid_count
+            ),
+            "detailed_final_count": self.detailed_final_count,
+            "assessment_status": self.assessment_status,
+            "dimensions": self.dimensions,
+            "metrics": self.metrics,
+            "run_summary": self.run_summary,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "RunCompletionLedger":
+        return cls(
+            run_id=str(data["run_id"]),
+            status=str(data.get("status") or "COMPLETE"),
+            finalized_at=str(data.get("finalized_at") or ""),
+            declared_unique_count=int(
+                data.get("declared_unique_count") or 0
+            ),
+            preserved_count=int(data.get("preserved_count") or 0),
+            newly_assessed_count=int(
+                data.get("newly_assessed_count") or 0
+            ),
+            terminal_assessed_count=int(
+                data.get("terminal_assessed_count") or 0
+            ),
+            pending_count=int(data.get("pending_count") or 0),
+            failed_count=int(data.get("failed_count") or 0),
+            blocked_count=int(data.get("blocked_count") or 0),
+            unresolved_identity_count=int(
+                data.get("unresolved_identity_count") or 0
+            ),
+            duplicate_nonjob_invalid_count=int(
+                data.get("duplicate_nonjob_invalid_count") or 0
+            ),
+            detailed_final_count=int(data.get("detailed_final_count") or 0),
+            assessment_status=str(
+                data.get("assessment_status") or "COMPLETE"
+            ),
+            dimensions=dict(data.get("dimensions") or {}),
+            metrics=dict(data.get("metrics") or {}),
+            run_summary=str(data.get("run_summary") or ""),
+        )
+
+
+@dataclass
 class RunReconciliation:
     run_id: str
     declared_unique_count: int

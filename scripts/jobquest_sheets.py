@@ -1530,7 +1530,11 @@ def build_run_row(record: dict[str, Any]) -> list[Any]:
         value("run_id", "Run ID")
         or f"RUN-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
         value("run_date", "Run Date") or run_timestamp(),
-        value("run_status", "Run Status") or "Completed",
+        (
+            "Partial"
+            if record.get("assessment_scope")
+            else value("run_status", "Run Status") or "Completed"
+        ),
         value("candidate_profile_version", "Candidate Profile Version"),
         value("sources_configured", "Sources Configured"),
         value("sources_successfully_searched", "Sources Successfully Searched"),
@@ -2353,11 +2357,20 @@ def finalize_run_record(
         or summary["errors"]
         or validation_errors
     )
-
-    record["run_status"] = "Partial" if partial else "Completed"
-    record["google_sheets_status"] = "PARTIAL" if partial else "OK"
-
     notes: list[str] = []
+
+    if record.get("assessment_scope"):
+        # Run History synchronization is never a completion authority. The
+        # assessment completion ledger is stored separately and synchronization
+        # cannot promote or preserve the base Run Status as Completed.
+        record["run_status"] = "Partial"
+        record["google_sheets_status"] = "PARTIAL"
+        notes.append(
+            "assessment completion is tracked by its durable ledger; synchronization cannot mark the run Completed"
+        )
+    else:
+        record["run_status"] = "Partial" if partial else "Completed"
+        record["google_sheets_status"] = "PARTIAL" if partial else "OK"
 
     if summary["ambiguous"]:
         notes.append(

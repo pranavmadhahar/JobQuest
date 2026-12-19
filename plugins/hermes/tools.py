@@ -526,6 +526,28 @@ def build_handlers(state):
                 "An unexpected error occurred while reading assessment status."
             )
 
+    def jobquest_protect_historical_assessments(args: dict, **kwargs) -> str:
+        """Explicitly preserve valid terminal results predating a prepared scope."""
+
+        try:
+            if not args.get("run_id") or not isinstance(args.get("assessments"), list):
+                return _error("run_id and assessments are required.", "INVALID_ARGUMENT")
+            cli_response = _run_cli("assessment.protect", args)
+            return _assessment_response("jobquest_protect_historical_assessments", cli_response)
+        except Exception:
+            return _error("An unexpected error occurred while protecting historical assessments.")
+
+    def jobquest_finalize_assessment(args: dict, **kwargs) -> str:
+        """Run the deterministic completion gate after all submissions reconcile."""
+
+        try:
+            if not args.get("run_id"):
+                return _error("run_id is required.", "INVALID_ARGUMENT")
+            cli_response = _run_cli("assessment.finalize", args)
+            return _assessment_response("jobquest_finalize_assessment", cli_response)
+        except Exception:
+            return _error("An unexpected error occurred while finalizing assessment.")
+
     return {
         "jobquest_search": jobquest_search,
         "jobquest_resume": jobquest_resume,
@@ -535,4 +557,6 @@ def build_handlers(state):
         "jobquest_prepare_assessment": jobquest_prepare_assessment,
         "jobquest_submit_assessment": jobquest_submit_assessment,
         "jobquest_assessment_status": jobquest_assessment_status,
+        "jobquest_protect_historical_assessments": jobquest_protect_historical_assessments,
+        "jobquest_finalize_assessment": jobquest_finalize_assessment,
     }

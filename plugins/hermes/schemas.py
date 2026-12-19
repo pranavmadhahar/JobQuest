@@ -171,6 +171,56 @@ JOBQUEST_ASSESSMENT_STATUS = {
 }
 
 
+JOBQUEST_PROTECT_HISTORICAL_ASSESSMENTS = {
+    "name": "jobquest_protect_historical_assessments",
+    "description": (
+        "Explicitly protect valid terminal assessments created before the "
+        "prepared run scope. Each protection must reference the exact current "
+        "committed result ID and include a reason."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "assessments": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "opportunity_id": {"type": "string"},
+                        "assessment_id": {"type": "integer", "minimum": 1},
+                        "reason": {"type": "string", "minLength": 1},
+                    },
+                    "required": ["opportunity_id", "assessment_id", "reason"],
+                },
+            },
+        },
+        "required": ["run_id", "assessments"],
+    },
+}
+
+
+JOBQUEST_FINALIZE_ASSESSMENT = {
+    "name": "jobquest_finalize_assessment",
+    "description": (
+        "Run the deterministic completion gate for a prepared assessment scope. "
+        "Completion is rejected unless scope, committed terminal assessments, "
+        "provenance, protections, and identity reconciliation all reconcile. "
+        "This operation does not call a model or external provider."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "scope_id": {"type": "string"},
+            "run_summary": {"type": "string"},
+            "dimensions": {"type": "object"},
+        },
+        "required": ["run_id"],
+    },
+}
+
+
 JOBQUEST_PREPARE_RESUME = {
     "name": "jobquest_prepare_resume",
     "description": (

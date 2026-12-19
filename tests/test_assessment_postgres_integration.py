@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import os
 import uuid
-from typing import Any
+from typing import Any, LiteralString
 
 import psycopg
 from psycopg import sql
 import pytest
 
-from scripts.assessment_workflow import prepare_assessment, submit_assessment
+from scripts.assessment_workflow import (
+    finalize_assessment,
+    prepare_assessment,
+    submit_assessment,
+)
 
 
 DSN = os.environ.get("JOBQUEST_IT_DATABASE_URL") or ""
@@ -144,10 +148,10 @@ def _clean_database() -> None:
         connection.commit()
 
 
-def _query(sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+def _query(query: LiteralString, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
     with psycopg.connect(DSN) as connection:
         with connection.cursor() as cursor:
-            cursor.execute(sql, params)
+            cursor.execute(query, params)
             return cursor.fetchall()
 
 
@@ -190,7 +194,21 @@ def test_pg_full_workflow_supersession_and_ledger() -> None:
         ],
     )
     assert final["ok"], final.get("error")
-    assert final["status"] == "Completed"
+    assert final["status"] == "ReadyToFinalize"
+    finalized = finalize_assessment({"run_id": run_id})
+    assert finalized["ok"], finalized.get("error")
+    assert finalized["status"] == "Completed"
+    assert finalized["counts"]["declared_unique_count"] == 1
+    assert finalized["counts"]["newly_assessed_opportunities"] == 1
+    assert finalized["counts"]["protected_assessments"] == 0
+    ledger_rows = _query(
+        "SELECT status, declared_unique_count, terminal_assessed_count "
+        "FROM run_completion_ledgers WHERE run_id = %s",
+        (run_id,),
+    )
+    assert ledger_rows == [("COMPLETE", 1, 1)]
+    run_rows = _query("SELECT status FROM runs WHERE run_id = %s", (run_id,))
+    assert run_rows == [("Completed",)]
 
     evaluations = _query(
         """
@@ -279,7 +297,10 @@ def test_pg_invalid_final_then_correction_leaves_no_in_flight() -> None:
         ],
     )
     assert corrected["ok"], corrected.get("error")
-    assert corrected["status"] == "Completed"
+    assert corrected["status"] == "ReadyToFinalize"
+    finalized = finalize_assessment({"run_id": run_id})
+    assert finalized["ok"], finalized.get("error")
+    assert finalized["status"] == "Completed"
 
     ledger = _query(
         """
@@ -326,7 +347,12 @@ def test_pg_submit_replay_is_idempotent_and_adds_no_attempt() -> None:
         "final": _evaluation(opportunity_id, stage="FINAL"),
         "correction_attempt": 0,
     }
-    assert _submit({**payload, **common}, [final_submission])["ok"]
+    first_final = _submit({**payload, **common}, [final_submission])
+    assert first_final["ok"], first_final.get("error")
+    assert first_final["status"] == "ReadyToFinalize"
+    finalized = finalize_assessment({"run_id": run_id})
+    assert finalized["ok"], finalized.get("error")
+    assert finalized["status"] == "Completed"
     final_rows = _query(
         """
         SELECT evaluation_id, is_current, is_final
@@ -340,6 +366,7 @@ def test_pg_submit_replay_is_idempotent_and_adds_no_attempt() -> None:
     replay = _submit({**payload, **common}, [final_submission])
     assert replay["ok"], replay.get("error")
     assert replay["status"] == "Completed"
+    assert replay["idempotent_replay"] is True
     assert len(_query(
         "SELECT evaluation_id FROM detailed_evaluations "
         "WHERE opportunity_id = %s AND stage = 'FINAL'",
@@ -395,7 +422,6 @@ def test_pg_second_invalid_correction_is_exhausted_without_in_flight() -> None:
             ],
         )
 
-    assert submit(None, 0)["ok"]
     invalid = submit({"technical_alignment": "Strong"}, 0)
     assert invalid["ok"] is False
     assert invalid["error"]["code"] == "INVALID_OUTPUT"

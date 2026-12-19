@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = "0007"
+SCHEMA_VERSION = "0008"
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 
 

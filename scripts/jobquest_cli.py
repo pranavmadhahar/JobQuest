@@ -36,6 +36,8 @@ SUPPORTED_OPERATIONS = {
     "assessment.prepare",
     "assessment.submit",
     "assessment.status",
+    "assessment.finalize",
+    "assessment.protect",
     "resume.prepare",
     "resume.submit",
 }
@@ -207,11 +209,13 @@ def handle_request(request: dict) -> tuple[dict, int]:
                     known_tasks=known_tasks,
                 )
 
-        elif operation in {"assessment.prepare", "assessment.submit", "assessment.status"}:
+        elif operation in {"assessment.prepare", "assessment.submit", "assessment.status", "assessment.finalize", "assessment.protect"}:
             operation_function = {
                 "assessment.prepare": assessment_workflow.prepare_assessment,
                 "assessment.submit": assessment_workflow.submit_assessment,
                 "assessment.status": assessment_workflow.assessment_status,
+                "assessment.finalize": assessment_workflow.finalize_assessment,
+                "assessment.protect": assessment_workflow.protect_historical_assessments,
             }[operation]
             workflow_result = operation_function(payload)
             return (

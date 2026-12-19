@@ -64,6 +64,50 @@ def test_assessment_status_cli_operation_is_read_only(monkeypatch):
     assert calls == [{"run_id": "status-run"}]
 
 
+def test_assessment_finalize_and_protect_cli_operations_dispatch(monkeypatch):
+    from scripts import jobquest_cli
+
+    calls = []
+
+    def fake_finalize(payload):
+        calls.append(("finalize", payload))
+        return {"ok": True, "status": "Completed"}
+
+    def fake_protect(payload):
+        calls.append(("protect", payload))
+        return {"ok": True, "protected_assessments": 1}
+
+    monkeypatch.setattr(
+        jobquest_cli.assessment_workflow,
+        "finalize_assessment",
+        fake_finalize,
+    )
+    monkeypatch.setattr(
+        jobquest_cli.assessment_workflow,
+        "protect_historical_assessments",
+        fake_protect,
+    )
+    finalize_response, finalize_code = handle_request(
+        make_request("assessment.finalize", {"run_id": "run-4"})
+    )
+    protect_payload = {
+        "run_id": "run-4",
+        "assessments": [{"opportunity_id": "opp-1", "assessment_id": 1, "reason": "legacy"}],
+    }
+    protect_response, protect_code = handle_request(
+        make_request("assessment.protect", protect_payload)
+    )
+
+    assert finalize_code == EXIT_SUCCESS
+    assert finalize_response["result"]["status"] == "Completed"
+    assert protect_code == EXIT_SUCCESS
+    assert protect_response["result"]["protected_assessments"] == 1
+    assert calls == [
+        ("finalize", {"run_id": "run-4"}),
+        ("protect", protect_payload),
+    ]
+
+
 def test_initial_planning_request():
     response, exit_code = handle_request(
         make_request(

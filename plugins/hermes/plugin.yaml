@@ -11,3 +11,5 @@ provides_tools:
   - jobquest_prepare_assessment
   - jobquest_submit_assessment
   - jobquest_assessment_status
+  - jobquest_protect_historical_assessments
+  - jobquest_finalize_assessment

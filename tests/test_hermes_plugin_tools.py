@@ -339,6 +339,42 @@ def test_assessment_status_tool_is_read_only_cli_bridge(monkeypatch):
     assert schemas.JOBQUEST_ASSESSMENT_STATUS["parameters"]["required"] == ["run_id"]
 
 
+def test_finalize_and_historical_protection_tools_are_cli_bridges(monkeypatch):
+    calls = []
+
+    def fake_run_cli(operation, payload):
+        calls.append((operation, payload))
+        return cli_success({"status": "Completed", "counts": {}})
+
+    monkeypatch.setattr(tools, "_run_cli", fake_run_cli)
+    handlers = tools.build_handlers(FakeState())
+    protected_payload = {
+        "run_id": "scope-run",
+        "assessments": [
+            {"opportunity_id": "opp-1", "assessment_id": 7, "reason": "legacy"}
+        ],
+    }
+    finalized_payload = {"run_id": "scope-run"}
+    protected = json.loads(
+        handlers["jobquest_protect_historical_assessments"](protected_payload)
+    )
+    finalized = json.loads(
+        handlers["jobquest_finalize_assessment"](finalized_payload)
+    )
+
+    assert protected["operation"] == "jobquest_protect_historical_assessments"
+    assert finalized["operation"] == "jobquest_finalize_assessment"
+    assert calls == [
+        ("assessment.protect", protected_payload),
+        ("assessment.finalize", finalized_payload),
+    ]
+    assert schemas.JOBQUEST_PROTECT_HISTORICAL_ASSESSMENTS["parameters"]["required"] == [
+        "run_id",
+        "assessments",
+    ]
+    assert schemas.JOBQUEST_FINALIZE_ASSESSMENT["parameters"]["required"] == ["run_id"]
+
+
 def test_submit_assessment_rejects_missing_context_before_cli(monkeypatch):
     calls = []
 

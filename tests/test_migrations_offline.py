@@ -105,6 +105,21 @@ def test_discover_migrations_includes_init_and_excludes_down() -> None:
     assert versions == sorted(versions)
 
 
+def test_completion_ledger_migration_is_additive_and_constrained() -> None:
+    migration = MIGRATIONS / "0008_run_completion_ledger.sql"
+    sql = migration.read_text(encoding="utf-8").lower()
+    assert "create table if not exists run_completion_ledgers" in sql
+    assert "run_id text primary key" in sql
+    assert "check (status = 'complete')" in sql
+    assert "declared_unique_count" in sql
+    assert "preserved_count" in sql
+    assert "newly_assessed_count" in sql
+    assert "unresolved_identity_count" in sql
+    assert "dimensions jsonb" in sql
+    assert "drop table" not in sql
+    assert "update assessment_results" not in sql
+
+
 def test_apply_then_check_is_clean_offline() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
@@ -144,6 +159,7 @@ def test_fresh_install_applies_0001_to_0007() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -153,6 +169,7 @@ def test_fresh_install_applies_0001_to_0007() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     }
     assert connection.applied["0002"]["checksum"] == checksum(
         MIGRATIONS / "0002_linked_opportunity_fk.sql"
@@ -179,6 +196,7 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -188,6 +206,7 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     }
 
 
@@ -216,6 +235,7 @@ def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     ]
 
 
@@ -389,6 +409,7 @@ def test_apply_fails_closed_on_changed_applied_checksum() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     ]
     finally:
         tampered.unlink(missing_ok=True)
@@ -409,6 +430,7 @@ def test_apply_fails_closed_on_extra_applied_version() -> None:
         "0005",
         "0006",
         "0007",
+        "0008",
     ]
 
 

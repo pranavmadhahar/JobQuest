@@ -22,6 +22,8 @@ from .assessment_repository import (
 from .assessment_work_items import (
     AssessmentResult,
     AssessmentWorkItem,
+    RunCompletionLedger,
+    RunProtection,
     RunReconciliation,
     is_terminal_assessment_result,
 )
@@ -35,6 +37,7 @@ from .opportunity_repository import JsonOpportunityRepository
 from .pipeline import (
     AssessmentSubmissionError,
     PipelineDependencies,
+    _offline_data_dir,
     run_pipeline,
 )
 from .resume_access import discovery_resume_context
@@ -125,6 +128,7 @@ def _build_dependencies(
     verification_attempts: Mapping[str, Sequence[Mapping[str, Any]]] | None,
     optional_verification_opportunities: Sequence[str] | None,
 ) -> tuple[Any, PipelineDependencies]:
+    connection = None
     if os.environ.get("JOBQUEST_PERSISTENCE", "postgres").strip().lower() == "json":
         from .pipeline import (
             JsonLLMCallLedger as _JsonLedger,
@@ -168,7 +172,7 @@ def _build_dependencies(
                 **updates,
             }
         )
-    return None, dependencies
+    return connection, dependencies
 
 
 def _scope_error(code: str, message: str, run_id: str) -> dict[str, Any]:
@@ -310,6 +314,30 @@ def _scope_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _has_finalized_completion(
+    assessment_repository: Any,
+    checkpoint_repository: Any,
+    run_id: str,
+) -> bool:
+    ledger_getter = getattr(assessment_repository, "get_completion_ledger", None)
+    checkpoint_getter = getattr(checkpoint_repository, "get", None)
+    if not callable(ledger_getter) or not callable(checkpoint_getter):
+        return False
+    ledger = ledger_getter(run_id)
+    checkpoint = checkpoint_getter(run_id)
+    return bool(
+        ledger is not None
+        and getattr(ledger, "status", None) == "COMPLETE"
+        and isinstance(checkpoint, Mapping)
+        and checkpoint.get("status") == "Completed"
+        and checkpoint.get("assessment_scope") is True
+        and checkpoint.get("completion_ledger") == run_id
+        and isinstance(checkpoint.get("result"), Mapping)
+        and checkpoint["result"].get("status") == "Completed"
+        and checkpoint["result"].get("completion_ledger") == run_id
+    )
 
 
 def _required_status(item: AssessmentWorkItem) -> bool:
@@ -586,6 +614,15 @@ def _synchronize_assessment_scope(
                 ),
                 None,
             )
+            if preliminary_eval is None:
+                persisted_preliminary = assessment_repository.current_evaluation(
+                    "PRELIMINARY", opportunity_id, candidate_id, policy_id
+                )
+                preliminary_eval = (
+                    persisted_preliminary.to_dict()
+                    if persisted_preliminary is not None
+                    else None
+                )
             final_eval = next(
                 (
                     item
@@ -595,6 +632,12 @@ def _synchronize_assessment_scope(
                 ),
                 None,
             )
+            if final_eval is None:
+                persisted_final = assessment_repository.current_evaluation(
+                    "FINAL", opportunity_id, candidate_id, policy_id
+                )
+                if persisted_final is not None and persisted_final.finalization_status == "FINALIZED":
+                    final_eval = persisted_final.to_dict()
             canonical_final = _canonical_final_result(
                 opportunity_id=opportunity_id,
                 candidate_id=candidate_id,
@@ -767,17 +810,53 @@ def _synchronize_assessment_scope(
     )
     unresolved_identity_count = len(unresolved_raw_ids)
     duplicate_count = int(coverage.get("duplicate_raw_listing_count") or 0)
+    invalid_raw_count = len(coverage.get("invalid_raw_listings") or [])
     declared_unique_count = len(opportunity_ids) + unresolved_identity_count
+    protections = {
+        item.opportunity_id: item
+        for item in assessment_repository.list_protections(str(scope["run_id"]))
+    }
+    protected_ids: set[str] = set()
+    for opportunity_id in opportunity_ids:
+        result_for_opportunity = assessment_repository.current_assessment_result(
+            opportunity_id, candidate_id, policy_id
+        )
+        protection = protections.get(opportunity_id)
+        if (
+            protection is not None
+            and protection.assessment_id is not None
+            and result_for_opportunity is not None
+            and result_for_opportunity.assessment_id == protection.assessment_id
+            and is_terminal_assessment_result(result_for_opportunity)
+        ):
+            protected_ids.add(opportunity_id)
+    newly_assessed_count = assessment_result_count - len(protected_ids)
     remaining_assessments = max(0, declared_unique_count - assessment_result_count)
+    previous_reconciliation = assessment_repository.get_reconciliation(
+        str(scope["run_id"])
+    )
+    scope_created_at = (
+        str((previous_reconciliation.metrics or {}).get("scope_created_at") or "")
+        if previous_reconciliation is not None
+        else ""
+    ) or _utc_timestamp()
     scope_metrics = {
         **dict(scope),
+        "scope_created_at": scope_created_at,
         "opportunity_ids": opportunity_ids,
         "provisional_opportunity_ids": sorted(unresolved_by_opportunity),
         "raw_listing_ids": list(coverage.get("raw_listing_ids") or []),
+        "raw_listing_provenance": [
+            dict(item) for item in coverage.get("raw_listing_provenance") or []
+        ],
         "raw_record_count": int(scope["raw_record_count"]),
         "unique_opportunity_count": len(opportunity_ids),
         "unresolved_identity_count": unresolved_identity_count,
         "duplicate_raw_listing_count": duplicate_count,
+        "invalid_raw_listing_count": invalid_raw_count,
+        "protected_assessment_count": len(protected_ids),
+        "protected_opportunity_ids": sorted(protected_ids),
+        "newly_assessed_count": newly_assessed_count,
         "work_item_counts": counts,
         "terminal_assessment_count": assessment_result_count,
         "remaining_assessment_count": remaining_assessments,
@@ -787,12 +866,14 @@ def _synchronize_assessment_scope(
     reconciliation = RunReconciliation(
         run_id=str(scope["run_id"]),
         declared_unique_count=declared_unique_count,
-        preserved_count=0,
-        newly_assessed_count=assessment_result_count,
+        preserved_count=len(protected_ids),
+        newly_assessed_count=newly_assessed_count,
         terminal_assessed_count=assessment_result_count,
         pending_count=remaining_assessments,
+        failed_count=counts["failed_work_items"],
+        blocked_count=counts["blocked_work_items"],
         unresolved_identity_count=unresolved_identity_count,
-        duplicate_nonjob_invalid_count=duplicate_count,
+        duplicate_nonjob_invalid_count=invalid_raw_count,
         detailed_final_count=sum(
             1
             for item in result.evaluations
@@ -811,7 +892,8 @@ def _synchronize_assessment_scope(
         for item in packet_items
         if item.get("required_submission_id")
     ]
-    if counts["remaining_work_items"] or remaining_assessments:
+    invalid_raw_count = len(coverage.get("invalid_raw_listings") or [])
+    if counts["remaining_work_items"] or remaining_assessments or invalid_raw_count:
         workflow_status = "Partial"
     else:
         workflow_status = "ReadyToFinalize"
@@ -845,8 +927,9 @@ def _synchronize_assessment_scope(
             "terminal_assessments": assessment_result_count,
             "remaining_assessments": remaining_assessments,
             "declared_unique_count": declared_unique_count,
-            "preserved_assessments": 0,
-            "newly_assessed": assessment_result_count,
+            "preserved_assessments": len(protected_ids),
+            "newly_assessed": newly_assessed_count,
+            "invalid_raw_listing_count": invalid_raw_count,
         },
         "work_items": packet_items,
         "all_work_items": [item.to_dict() for item in stored_items],
@@ -1080,24 +1163,73 @@ def assessment_status(payload: Mapping[str, Any]) -> dict[str, Any]:
         ]
         candidate_id = str(metrics.get("candidate_id") or "candidate")
         policy_id = str(metrics.get("policy_id") or "policy")
-        terminal_ids = [
-            opportunity_id
-            for opportunity_id in opportunity_ids
-            if is_terminal_assessment_result(
-                repository.current_assessment_result(
-                    opportunity_id, candidate_id, policy_id
-                )
+        result_by_id = {
+            opportunity_id: repository.current_assessment_result(
+                opportunity_id, candidate_id, policy_id
             )
+            for opportunity_id in opportunity_ids
+        }
+        terminal_results = {
+            opportunity_id: result
+            for opportunity_id, result in result_by_id.items()
+            if result is not None and is_terminal_assessment_result(result)
+        }
+        terminal_ids = list(terminal_results)
+        protections = {
+            item.opportunity_id: item
+            for item in repository.list_protections(run_id)
+        }
+        protected_ids = [
+            opportunity_id
+            for opportunity_id in terminal_ids
+            if protections.get(opportunity_id) is not None
+            and protections[opportunity_id].assessment_id
+            == terminal_results[opportunity_id].assessment_id
         ]
         remaining_assessment_ids = sorted(set(opportunity_ids) - set(terminal_ids))
         remaining_assessments = len(remaining_assessment_ids) + int(
             metrics.get("unresolved_identity_count") or 0
         )
-        ready = counts["remaining_work_items"] == 0 and remaining_assessments == 0
+        invalid_count = int(metrics.get("invalid_raw_listing_count") or 0)
+        ready = (
+            counts["remaining_work_items"] == 0
+            and remaining_assessments == 0
+            and not invalid_count
+            and not reconciliation.failed_count
+            and not reconciliation.blocked_count
+            and not reconciliation.unresolved_identity_count
+            and not reconciliation.duplicate_nonjob_invalid_count
+        )
+        outcome_counts = {"SUITABLE": 0, "NOT_SUITABLE": 0, "INSUFFICIENT_INFORMATION": 0}
+        for opportunity_id in terminal_ids:
+            outcome = terminal_results[opportunity_id].assessment_outcome
+            if outcome in outcome_counts:
+                outcome_counts[outcome] += 1
+        completion_ledger = repository.get_completion_ledger(run_id)
+        checkpoint_reader = getattr(
+            dependencies.run_checkpoint_repository, "get", None
+        )
+        completion_checkpoint = (
+            checkpoint_reader(run_id) if callable(checkpoint_reader) else None
+        )
+        completion_authorized = (
+            completion_ledger is not None
+            and completion_ledger.status == "COMPLETE"
+            and isinstance(completion_checkpoint, Mapping)
+            and completion_checkpoint.get("status") == "Completed"
+            and completion_checkpoint.get("completion_ledger") == run_id
+        )
         return {
             "ok": True,
             "run_id": run_id,
-            "status": "ReadyToFinalize" if ready else "Partial",
+            "status": (
+                "Completed" if completion_authorized
+                else "ReadyToFinalize" if ready else "Partial"
+            ),
+            "assessment_status": (
+                "Completed" if completion_authorized
+                else "ReadyToFinalize" if ready else "Partial"
+            ),
             "pipeline_status": metrics.get("pipeline_status", "Partial"),
             "scope": {
                 "scope_id": metrics.get("scope_id"),
@@ -1118,12 +1250,19 @@ def assessment_status(payload: Mapping[str, Any]) -> dict[str, Any]:
             "counts": {
                 **counts,
                 "terminal_assessments": len(terminal_ids),
+                "terminal_outcomes": outcome_counts,
                 "remaining_assessments": remaining_assessments,
                 "remaining_assessment_opportunity_ids": remaining_assessment_ids,
                 "declared_unique_count": reconciliation.declared_unique_count,
-                "preserved_assessments": reconciliation.preserved_count,
-                "newly_assessed": len(terminal_ids),
+                "preserved_assessments": len(protected_ids),
+                "newly_assessed": len(terminal_ids) - len(protected_ids),
+                "invalid_raw_listing_count": invalid_count,
             },
+            "dimensions": (
+                completion_ledger.dimensions
+                if completion_authorized and completion_ledger is not None
+                else {"assessment": "READY_TO_FINALIZE" if ready else "IN_PROGRESS"}
+            ),
             "work_items": [item.to_dict() for item in items],
             "required_submission_ids": [
                 f"{item.stage.lower()}:{item.opportunity_id}"
@@ -1133,6 +1272,511 @@ def assessment_status(payload: Mapping[str, Any]) -> dict[str, Any]:
             ],
             "reconciliation_status": reconciliation.status,
             "checklist_failures": [],
+        }
+    finally:
+        if connection is not None:
+            close(connection)
+
+
+def protect_historical_assessments(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Protect explicitly declared, valid results assessed before this scope."""
+
+    run_id = str(payload.get("run_id") or "").strip()
+    selections = payload.get("assessments")
+    if not run_id or not isinstance(selections, list) or not selections:
+        return {
+            "ok": False,
+            "error": {
+                "code": "INVALID_REQUEST",
+                "message": "run_id and a non-empty assessments array are required",
+            },
+        }
+    connection, dependencies = _build_dependencies(
+        research=None,
+        verification_attempts=None,
+        optional_verification_opportunities=None,
+    )
+    try:
+        repository = dependencies.assessment_repository
+        if repository is None:
+            return _scope_error("PERSISTENCE_UNAVAILABLE", "assessment repository is unavailable", run_id)
+        reconciliation = repository.get_reconciliation(run_id)
+        if reconciliation is None:
+            return _scope_error("SCOPE_NOT_FOUND", "no prepared assessment scope exists for this run_id", run_id)
+        metrics = dict(reconciliation.metrics or {})
+        scope_ids = set(str(item) for item in metrics.get("opportunity_ids") or [])
+        candidate_id = str(metrics.get("candidate_id") or "candidate")
+        policy_id = str(metrics.get("policy_id") or "policy")
+        try:
+            scope_created_at = datetime.fromisoformat(str(metrics["scope_created_at"]))
+        except (KeyError, TypeError, ValueError):
+            return _scope_error("INVALID_SCOPE", "scope creation timestamp is unavailable", run_id)
+        existing = {item.opportunity_id: item for item in repository.list_protections(run_id)}
+        for index, selection in enumerate(selections):
+            if not isinstance(selection, Mapping):
+                return _scope_error("INVALID_PROTECTION", f"assessment selection {index} must be an object", run_id)
+            opportunity_id = str(selection.get("opportunity_id") or "")
+            reason = str(selection.get("reason") or "").strip()
+            assessment_id_value = selection.get("assessment_id")
+            if assessment_id_value is None:
+                return _scope_error("INVALID_PROTECTION", f"assessment selection {index} requires an assessment_id", run_id)
+            try:
+                assessment_id = int(str(assessment_id_value))
+            except (TypeError, ValueError):
+                return _scope_error("INVALID_PROTECTION", f"assessment selection {index} requires an assessment_id", run_id)
+            if opportunity_id not in scope_ids or not reason:
+                return _scope_error("INVALID_PROTECTION", f"assessment selection {index} is outside scope or has no reason", run_id)
+            result = repository.current_assessment_result(opportunity_id, candidate_id, policy_id)
+            if (
+                result is None
+                or result.assessment_id != assessment_id
+                or not is_terminal_assessment_result(result)
+            ):
+                return _scope_error("INVALID_PROTECTION", f"assessment {assessment_id} is not the current valid terminal result for {opportunity_id}", run_id)
+            try:
+                assessed_at = datetime.fromisoformat(result.assessed_at)
+            except ValueError:
+                return _scope_error("INVALID_PROTECTION", f"assessment {assessment_id} has an invalid assessed_at", run_id)
+            if assessed_at.tzinfo is None:
+                assessed_at = assessed_at.replace(tzinfo=timezone.utc)
+            if scope_created_at.tzinfo is None:
+                scope_created_at = scope_created_at.replace(tzinfo=timezone.utc)
+            if assessed_at >= scope_created_at:
+                return _scope_error("INVALID_PROTECTION", f"assessment {assessment_id} was not completed before this scope", run_id)
+            previous = existing.get(opportunity_id)
+            if previous is not None and previous.assessment_id != assessment_id:
+                return _scope_error("INVALID_PROTECTION", f"conflicting protection already exists for {opportunity_id}", run_id)
+            protection = RunProtection(
+                run_id=run_id,
+                opportunity_id=opportunity_id,
+                assessment_id=assessment_id,
+                reason=reason,
+            )
+            repository.protect_assessment(protection)
+            existing[opportunity_id] = protection
+        terminal_results = {
+            opportunity_id: result
+            for opportunity_id in scope_ids
+            if (result := repository.current_assessment_result(
+                opportunity_id, candidate_id, policy_id
+            )) is not None
+            and is_terminal_assessment_result(result)
+        }
+        protected_ids = {
+            opportunity_id
+            for opportunity_id, protection in existing.items()
+            if opportunity_id in terminal_results
+            and protection.assessment_id == terminal_results[opportunity_id].assessment_id
+        }
+        reconciliation.preserved_count = len(protected_ids)
+        reconciliation.newly_assessed_count = len(terminal_results) - len(protected_ids)
+        reconciliation.terminal_assessed_count = len(terminal_results)
+        metrics["protected_assessment_count"] = len(protected_ids)
+        metrics["protected_opportunity_ids"] = sorted(protected_ids)
+        reconciliation.metrics = metrics
+        repository.record_reconciliation(reconciliation)
+        if connection is not None:
+            commit(connection)
+            readback = repository.list_protections(run_id)
+            if len(readback) != len(existing):
+                return _scope_error("COMMITTED_READBACK_FAILED", "protection rows did not survive commit", run_id)
+        else:
+            repository.save()
+            readback_repo = JsonAssessmentRepository(_offline_data_dir() / "assessments.json")
+            readback = readback_repo.list_protections(run_id)
+            if len(readback) != len(existing):
+                return _scope_error("COMMITTED_READBACK_FAILED", "protection rows did not survive persistence", run_id)
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "protected_assessments": len(protected_ids),
+            "newly_assessed_opportunities": len(terminal_results) - len(protected_ids),
+            "terminal_assessments": len(terminal_results),
+            "protected_opportunity_ids": sorted(protected_ids),
+        }
+    finally:
+        if connection is not None:
+            close(connection)
+
+
+def finalize_assessment(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Finalize only after durable scope and canonical-row reconciliation."""
+
+    run_id = str(payload.get("run_id") or "").strip()
+    if not run_id:
+        return {"ok": False, "error": {"code": "INVALID_REQUEST", "message": "run_id is required"}}
+    connection, dependencies = _build_dependencies(
+        research=None,
+        verification_attempts=None,
+        optional_verification_opportunities=None,
+    )
+    try:
+        repository = dependencies.assessment_repository
+        if repository is None:
+            return _scope_error("PERSISTENCE_UNAVAILABLE", "assessment repository is unavailable", run_id)
+        if connection is not None:
+            commit(connection)
+        reconciliation = repository.get_reconciliation(run_id)
+        if reconciliation is None:
+            return _scope_error("SCOPE_NOT_FOUND", "no prepared assessment scope exists for this run_id", run_id)
+        metrics = dict(reconciliation.metrics or {})
+        try:
+            scope_created_at = datetime.fromisoformat(
+                str(metrics.get("scope_created_at") or "")
+            )
+        except ValueError:
+            scope_created_at = None
+        requested_scope = payload.get("scope_id")
+        if requested_scope is not None and requested_scope != metrics.get("scope_id"):
+            return _scope_error("SCOPE_MISMATCH", "scope_id does not match the persisted assessment scope", run_id)
+        opportunity_ids = [str(item) for item in metrics.get("opportunity_ids") or []]
+        raw_ids = [str(item) for item in metrics.get("raw_listing_ids") or []]
+        failures: list[str] = []
+        if scope_created_at is None:
+            failures.append("scope creation timestamp is missing or invalid")
+        elif scope_created_at.tzinfo is None:
+            scope_created_at = scope_created_at.replace(tzinfo=timezone.utc)
+        if len(opportunity_ids) != len(set(opportunity_ids)):
+            failures.append("duplicate opportunity IDs in declared scope")
+        if len(raw_ids) != int(metrics.get("raw_record_count") or 0):
+            failures.append("raw listing provenance does not cover the declared batch")
+        if len(raw_ids) != len(set(raw_ids)):
+            failures.append("raw listing IDs are not unique")
+        if int(metrics.get("invalid_raw_listing_count") or 0):
+            failures.append("invalid raw listings remain unaccounted")
+        if int(metrics.get("duplicate_raw_listing_count") or 0) < 0:
+            failures.append("invalid duplicate provenance count")
+
+        protections = {
+            item.opportunity_id: item
+            for item in repository.list_protections(run_id)
+        }
+        current_results: dict[str, AssessmentResult] = {}
+        protected_ids: set[str] = set()
+        candidate_id = str(metrics.get("candidate_id") or "candidate")
+        policy_id = str(metrics.get("policy_id") or "policy")
+        for opportunity_id in opportunity_ids:
+            current = repository.current_assessment_result(
+                opportunity_id, candidate_id, policy_id
+            )
+            if current is not None and is_terminal_assessment_result(current):
+                current_results[opportunity_id] = current
+            protection = protections.get(opportunity_id)
+            if current is not None and is_terminal_assessment_result(current):
+                try:
+                    assessed_at = datetime.fromisoformat(current.assessed_at)
+                    if assessed_at.tzinfo is None:
+                        assessed_at = assessed_at.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    assessed_at = None
+                    failures.append(f"invalid assessment timestamp: {opportunity_id}")
+                if assessed_at is not None:
+                    historical = (
+                        scope_created_at is not None
+                        and assessed_at < scope_created_at
+                    )
+                    if historical and protection is None:
+                        failures.append(
+                            f"pre-scope terminal assessment is not explicitly protected: {opportunity_id}"
+                        )
+                    if (
+                        historical
+                        and protection is not None
+                        and protection.assessment_id == current.assessment_id
+                        and protection.reason.strip()
+                    ):
+                        protected_ids.add(opportunity_id)
+                    elif protection is not None:
+                        failures.append(
+                            f"protection is not a valid pre-scope assessment: {opportunity_id}"
+                        )
+                    current_results[opportunity_id] = current
+        for opportunity_id in opportunity_ids:
+            if opportunity_id not in current_results and opportunity_id not in protected_ids:
+                failures.append(f"missing or invalid terminal assessment: {opportunity_id}")
+
+        items = repository.list_work_items(run_id)
+        provenance = [
+            dict(item) for item in metrics.get("raw_listing_provenance") or []
+        ]
+        provenance_ids = [str(item.get("raw_listing_id") or "") for item in provenance]
+        if provenance_ids != raw_ids or len(provenance_ids) != int(metrics.get("raw_record_count") or 0):
+            failures.append("declared raw provenance does not cover the original batch exactly")
+        linked_provenance = [
+            item for item in provenance if item.get("identity_status") == "linked"
+        ]
+        unresolved_provenance = [
+            item for item in provenance if item.get("identity_status") in {"ambiguous", "unidentified"}
+        ]
+        linked_raw_ids = {
+            str(item.get("raw_listing_id") or "") for item in linked_provenance
+        }
+        unresolved_raw_ids = {
+            str(item.get("raw_listing_id") or "") for item in unresolved_provenance
+        }
+        if linked_raw_ids & unresolved_raw_ids:
+            failures.append("raw listing provenance is both linked and unresolved")
+        expected_duplicate_count = max(
+            0,
+            len(linked_raw_ids)
+            - len({str(item.get("opportunity_id") or "") for item in linked_provenance}),
+        )
+        if expected_duplicate_count != int(metrics.get("duplicate_raw_listing_count") or 0):
+            failures.append("duplicate raw-record provenance count does not reconcile")
+        opportunity_by_raw_id = {
+            str(item.get("raw_listing_id") or ""): str(item.get("opportunity_id") or "")
+            for item in linked_provenance
+        }
+        for item in items:
+            expected_opportunity = opportunity_by_raw_id
+            for raw_id in item.raw_listing_ids:
+                if raw_id not in set(raw_ids):
+                    failures.append(f"work item {item.opportunity_id}/{item.stage} has out-of-scope raw provenance")
+                elif item.stage == "IDENTITY_RECONCILIATION":
+                    if item.status != "RESOLVED" and raw_id not in unresolved_raw_ids:
+                        failures.append("unresolved identity work item references a linked raw listing")
+                    elif (
+                        item.status == "RESOLVED"
+                        and raw_id in opportunity_by_raw_id
+                        and opportunity_by_raw_id[raw_id] != item.opportunity_id
+                    ):
+                        failures.append("resolved identity provenance points to a different opportunity")
+                elif expected_opportunity.get(raw_id) != item.opportunity_id:
+                    failures.append("work-item raw provenance is linked to the wrong opportunity")
+        items_by_key = {(item.opportunity_id, item.stage): item for item in items}
+        for opportunity_id in opportunity_ids:
+            if opportunity_id in protected_ids:
+                continue
+            l2_item = items_by_key.get((opportunity_id, "L2"))
+            if l2_item is None:
+                failures.append(f"missing scoped L2 work item: {opportunity_id}")
+            elif l2_item.status != "ASSESSED":
+                failures.append(f"L2 work item is not assessed: {opportunity_id}")
+            decision = repository.current_decision(
+                opportunity_id, candidate_id, policy_id
+            )
+            if decision is not None and decision.final_outcome == "RETAIN":
+                for stage in ("PRELIMINARY", "FINAL"):
+                    stage_item = items_by_key.get((opportunity_id, stage))
+                    if stage_item is None or stage_item.status != "ASSESSED":
+                        failures.append(
+                            f"missing or invalid {stage} work item: {opportunity_id}"
+                        )
+        failed_items = [item for item in items if item.status == "FAILED"]
+        blocked_items = [item for item in items if item.status == "BLOCKED"]
+        unresolved_items = [
+            item for item in items
+            if item.stage == "IDENTITY_RECONCILIATION"
+            and item.status != "RESOLVED"
+        ]
+        pending_items = [
+            item for item in items
+            if _required_status(item) and item.opportunity_id not in protected_ids
+        ]
+        if failed_items:
+            failures.append(f"{len(failed_items)} failed work items remain")
+        if blocked_items:
+            failures.append(f"{len(blocked_items)} blocked work items remain")
+        if pending_items:
+            failures.append(f"{len(pending_items)} pending or retryable work items remain")
+        if unresolved_items or reconciliation.unresolved_identity_count:
+            failures.append("identity reconciliation is unresolved")
+        if reconciliation.duplicate_nonjob_invalid_count:
+            failures.append("invalid raw records remain unresolved")
+
+        terminal_outcomes = {"SUITABLE": 0, "NOT_SUITABLE": 0, "INSUFFICIENT_INFORMATION": 0}
+        for result in current_results.values():
+            outcome = result.assessment_outcome
+            if outcome in terminal_outcomes:
+                terminal_outcomes[outcome] += 1
+            else:
+                failures.append(f"invalid terminal outcome for {result.opportunity_id}")
+        newly_assessed = len(current_results) - len(protected_ids)
+        declared = int(reconciliation.declared_unique_count)
+        terminal_count = len(current_results)
+        if declared != terminal_count + len(unresolved_items):
+            failures.append(
+                f"population mismatch: declared={declared}, terminal={terminal_count}, unresolved={len(unresolved_items)}"
+            )
+        if reconciliation.preserved_count != len(protected_ids):
+            failures.append("protected assessment count does not match validated protection rows")
+        if reconciliation.newly_assessed_count != newly_assessed:
+            failures.append("newly assessed count does not match committed canonical results")
+        if reconciliation.terminal_assessed_count != terminal_count:
+            failures.append("terminal assessment count does not match committed canonical results")
+        if failures:
+            return {
+                "ok": False,
+                "run_id": run_id,
+                "status": "Partial",
+                "error": {"code": "COMPLETION_REJECTED", "message": "; ".join(dict.fromkeys(failures))},
+                "counts": {
+                    "declared_unique_count": declared,
+                    "protected_assessments": len(protected_ids),
+                    "newly_assessed_opportunities": newly_assessed,
+                    "terminal_assessments": terminal_count,
+                    "pending_work_items": len(pending_items),
+                    "failed_work_items": len(failed_items),
+                    "blocked_work_items": len(blocked_items),
+                    "unresolved_identity_work_items": len(unresolved_items),
+                    "duplicate_raw_listing_count": int(metrics.get("duplicate_raw_listing_count") or 0),
+                    "invalid_raw_listing_count": int(metrics.get("invalid_raw_listing_count") or 0),
+                    "terminal_outcomes": terminal_outcomes,
+                },
+            }
+
+        dimensions = dict(payload.get("dimensions") or {})
+        dimensions.setdefault("assessment", "COMPLETE")
+        for dimension in ("research", "url_verification", "enrichment", "reporting", "synchronization"):
+            dimensions.setdefault(dimension, "NOT_RECORDED")
+        ledger = RunCompletionLedger(
+            run_id=run_id,
+            finalized_at=_utc_timestamp(),
+            declared_unique_count=declared,
+            preserved_count=len(protected_ids),
+            newly_assessed_count=newly_assessed,
+            terminal_assessed_count=terminal_count,
+            pending_count=0,
+            failed_count=0,
+            blocked_count=0,
+            unresolved_identity_count=0,
+            duplicate_nonjob_invalid_count=0,
+            detailed_final_count=reconciliation.detailed_final_count,
+            dimensions=dimensions,
+            metrics={
+                **metrics,
+                "terminal_outcomes": terminal_outcomes,
+                "raw_record_count": int(metrics.get("raw_record_count") or 0),
+                "unique_opportunity_count": len(opportunity_ids),
+                "protected_opportunity_ids": sorted(protected_ids),
+                "newly_assessed_opportunity_ids": sorted(set(current_results) - protected_ids),
+            },
+            run_summary=str(payload.get("run_summary") or ""),
+        )
+        reconciliation.status = "COMPLETE"
+        reconciliation.pending_count = 0
+        reconciliation.failed_count = 0
+        reconciliation.blocked_count = 0
+        reconciliation.unresolved_identity_count = 0
+        repository.record_reconciliation(reconciliation)
+        repository.record_completion_ledger(ledger)
+        if connection is not None:
+            commit(connection)
+            readback_repository = repository
+        else:
+            repository.save()
+            readback_repository = JsonAssessmentRepository(
+                _offline_data_dir() / "assessments.json"
+            )
+        readback = readback_repository.get_completion_ledger(run_id)
+        if readback is None or readback.status != "COMPLETE":
+            return _scope_error("COMMITTED_READBACK_FAILED", "completion ledger was not visible after persistence", run_id)
+        for opportunity_id in opportunity_ids:
+            persisted = readback_repository.current_assessment_result(
+                opportunity_id, candidate_id, policy_id
+            )
+            expected = current_results.get(opportunity_id)
+            if expected is None or persisted is None or persisted.to_dict() != expected.to_dict():
+                return _scope_error("COMMITTED_READBACK_FAILED", f"canonical assessment readback failed for {opportunity_id}", run_id)
+        committed_reconciliation = readback_repository.get_reconciliation(run_id)
+        if (
+            committed_reconciliation is None
+            or committed_reconciliation.status != "COMPLETE"
+            or committed_reconciliation.declared_unique_count != declared
+            or committed_reconciliation.preserved_count != len(protected_ids)
+            or committed_reconciliation.newly_assessed_count != newly_assessed
+            or committed_reconciliation.terminal_assessed_count != terminal_count
+            or committed_reconciliation.pending_count != 0
+            or committed_reconciliation.failed_count != 0
+            or committed_reconciliation.blocked_count != 0
+            or committed_reconciliation.unresolved_identity_count != 0
+        ):
+            return _scope_error("COMMITTED_READBACK_FAILED", "completed reconciliation counts did not survive persistence", run_id)
+        committed_protections = {
+            item.opportunity_id: item
+            for item in readback_repository.list_protections(run_id)
+        }
+        if set(protected_ids) != {
+            opportunity_id
+            for opportunity_id, protection in committed_protections.items()
+            if protection.assessment_id is not None
+            and opportunity_id in current_results
+            and current_results[opportunity_id].assessment_id == protection.assessment_id
+        }:
+            return _scope_error("COMMITTED_READBACK_FAILED", "historical protection rows did not survive persistence", run_id)
+        committed_metrics = dict(committed_reconciliation.metrics or {})
+        if (
+            committed_metrics.get("scope_id") != metrics.get("scope_id")
+            or committed_metrics.get("raw_listing_ids") != metrics.get("raw_listing_ids")
+            or committed_metrics.get("opportunity_ids") != metrics.get("opportunity_ids")
+        ):
+            return _scope_error("COMMITTED_READBACK_FAILED", "declared scope did not survive persistence", run_id)
+        checkpoint_repository = dependencies.run_checkpoint_repository
+        checkpoint_reader = getattr(checkpoint_repository, "get", None)
+        checkpoint_writer = getattr(checkpoint_repository, "put", None)
+        if not callable(checkpoint_reader) or not callable(checkpoint_writer):
+            return _scope_error("PERSISTENCE_UNAVAILABLE", "run checkpoint repository cannot persist finalization", run_id)
+        checkpoint_payload_value = checkpoint_reader(run_id)
+        if not isinstance(checkpoint_payload_value, Mapping):
+            return _scope_error("COMMITTED_READBACK_FAILED", "prepared run checkpoint is missing", run_id)
+        completed_checkpoint = dict(checkpoint_payload_value)
+        completed_result = dict(completed_checkpoint.get("result") or {})
+        completed_result["status"] = "Completed"
+        completed_result["assessment_scope"] = True
+        completed_result["completion_ledger"] = run_id
+        completed_checkpoint["result"] = completed_result
+        completed_checkpoint["status"] = "Completed"
+        completed_checkpoint["assessment_scope"] = True
+        completed_checkpoint["completion_ledger"] = run_id
+        checkpoint_writer(
+            run_id,
+            completed_checkpoint,
+            candidate_id=candidate_id,
+            policy_id=policy_id,
+        )
+        if connection is not None:
+            commit(connection)
+        verified_checkpoint = checkpoint_reader(run_id)
+        if (
+            not isinstance(verified_checkpoint, Mapping)
+            or verified_checkpoint.get("status") != "Completed"
+            or verified_checkpoint.get("completion_ledger") != run_id
+            or not isinstance(verified_checkpoint.get("result"), Mapping)
+            or verified_checkpoint["result"].get("status") != "Completed"
+            or verified_checkpoint["result"].get("completion_ledger") != run_id
+        ):
+            return _scope_error("COMMITTED_READBACK_FAILED", "finalized checkpoint did not survive commit", run_id)
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "status": "Completed",
+            "assessment_status": "Completed",
+            "scope": {
+                "scope_id": metrics.get("scope_id"),
+                "raw_record_count": int(metrics.get("raw_record_count") or 0),
+                "unique_opportunity_count": len(opportunity_ids),
+                "declared_unique_count": declared,
+                "raw_listing_ids": raw_ids,
+                "duplicate_raw_listing_count": int(metrics.get("duplicate_raw_listing_count") or 0),
+            },
+            "dimensions": readback.dimensions,
+            "counts": {
+                "declared_unique_count": readback.declared_unique_count,
+                "total_work_items": len(items),
+                "remaining_work_items": 0,
+                "protected_assessments": readback.preserved_count,
+                "newly_assessed_opportunities": readback.newly_assessed_count,
+                "terminal_assessments": readback.terminal_assessed_count,
+                "remaining_assessments": 0,
+                "terminal_outcomes": terminal_outcomes,
+                "pending_work_items": 0,
+                "failed_work_items": 0,
+                "blocked_work_items": 0,
+                "unresolved_identity_work_items": 0,
+                "duplicate_raw_listing_count": int(metrics.get("duplicate_raw_listing_count") or 0),
+                "invalid_raw_listing_count": int(metrics.get("invalid_raw_listing_count") or 0),
+            },
+            "ledger": readback.to_dict(),
         }
     finally:
         if connection is not None:
@@ -1196,6 +1840,18 @@ def prepare_assessment(payload: Mapping[str, Any]) -> dict[str, Any]:
         )
         if scope_error is not None:
             return scope_error
+        if _has_finalized_completion(
+            assessment_repository,
+            dependencies.run_checkpoint_repository,
+            run_id,
+        ):
+            if connection is not None:
+                commit(connection)
+            replay = assessment_status(
+                {"run_id": run_id, "scope_id": scope["scope_id"]}
+            )
+            replay["idempotent_replay"] = True
+            return replay
         with ExitStack() as stack:
             for repository in (
                 dependencies.opportunity_repository,
@@ -1311,6 +1967,18 @@ def submit_assessment(payload: Mapping[str, Any]) -> dict[str, Any]:
         )
         if submission_error is not None:
             return _scope_error("SUBMISSION_OUTSIDE_SCOPE", submission_error, run_id)
+        if _has_finalized_completion(
+            assessment_repository,
+            dependencies.run_checkpoint_repository,
+            run_id,
+        ):
+            if connection is not None:
+                commit(connection)
+            replay = assessment_status(
+                {"run_id": run_id, "scope_id": scope["scope_id"]}
+            )
+            replay["idempotent_replay"] = True
+            return replay
         try:
             result = run_pipeline(
                 run_id=run_id,

@@ -87,7 +87,7 @@ def test_acquire_run_lock_uses_set_config_not_parameterized_set() -> None:
 def test_schema_version_matches_final_migration() -> None:
     versions = [version for version, _ in discover_migrations(MIGRATIONS)]
 
-    assert SCHEMA_VERSION == "0007"
+    assert SCHEMA_VERSION == "0008"
     assert SCHEMA_VERSION == max(versions)
 
 
@@ -121,10 +121,10 @@ class _VersionConnection:
 
 
 def test_assert_schema_version_accepts_final_and_rejects_stale() -> None:
-    assert assert_schema_version(_VersionConnection("0007")) == "0007"
+    assert assert_schema_version(_VersionConnection("0008")) == "0008"
 
     with pytest.raises(DatabaseError):
-        assert_schema_version(_VersionConnection("0005"))
+        assert_schema_version(_VersionConnection("0007"))
 
 
 def test_commit_and_rollback_require_connection_methods() -> None:

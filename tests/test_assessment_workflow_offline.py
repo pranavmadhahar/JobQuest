@@ -16,9 +16,20 @@ from typing import Any
 import pytest
 
 from scripts import assessment_workflow
-from scripts.assessment_workflow import prepare_assessment, submit_assessment
+from scripts.assessment_work_items import (
+    AssessmentResult,
+    AssessmentWorkItem,
+    RunProtection,
+    RunReconciliation,
+)
+from scripts.assessment_workflow import (
+    finalize_assessment,
+    prepare_assessment,
+    submit_assessment,
+)
 from scripts.assessment_repository import JsonAssessmentRepository
 from scripts.opportunity_repository import JsonOpportunityRepository
+from scripts.run_checkpoint import JsonRunCheckpointRepository, RunCheckpointError
 
 
 MANIFEST = Path(__file__).resolve().parents[1] / "references" / "manifest.yaml"
@@ -359,6 +370,12 @@ def test_full_prepare_l2_preliminary_final_workflow_and_supersession() -> None:
     assert prelim["counts"]["total_work_items"] == 3
     assert prelim["counts"]["remaining_work_items"] == 1
     assert len(prelim["required_submission_ids"]) == 1
+    persisted_repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    assert persisted_repo.current_evaluation(
+        "PRELIMINARY", opportunity_id, "candidate", "policy"
+    ) is not None
 
     final = _submit(
         payload,
@@ -373,14 +390,15 @@ def test_full_prepare_l2_preliminary_final_workflow_and_supersession() -> None:
         ],
     )
     assert final["ok"], final.get("error")
-    assert final["status"] == "ReadyToFinalize"
-    assert final["pipeline_status"] == "Completed"
+    assert final["status"] == "ReadyToFinalize", json.dumps(final, indent=2)
+    assert final["pipeline_status"] == "ReadyToFinalize"
     assert final["work_items"] == []
     assert final["counts"]["remaining_work_items"] == 0
     assert final["counts"]["remaining_assessments"] == 0
     assert final["counts"]["terminal_assessments"] == 1
     assert final["coverage"]["missing_l2_for_passed"] == []
     assert final["coverage"]["retain_missing_final_evaluation"] == []
+    assert final["coverage"]["preliminary_missing_evaluation"] == []
 
     status = assessment_workflow.assessment_status({"run_id": payload["run_id"]})
     assert status["ok"] is True
@@ -612,7 +630,7 @@ def test_duplicate_replay_is_idempotent_and_does_not_add_attempt() -> None:
             }
         ],
     )
-    assert replay["ok"] and replay["status"] == "ReadyToFinalize"
+    assert replay["ok"] and replay["status"] == "ReadyToFinalize", json.dumps(replay, indent=2)
 
     ledger = json.loads(
         (Path(os.environ["JOBQUEST_DATA_DIR"]) / "ledger.json").read_text()
@@ -625,3 +643,282 @@ def test_duplicate_replay_is_idempotent_and_does_not_add_attempt() -> None:
     assert len(final_attempts) == 1
     assert final_attempts[0]["attempt"] == 1
     assert final_attempts[0]["status"] == "SUCCEEDED"
+
+
+def test_protect_historical_assessment_requires_pre_scope_terminal_result() -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    result = AssessmentResult(
+        opportunity_id=opportunity_id,
+        candidate_id="candidate",
+        policy_id="policy",
+        assessment_status="ASSESSED",
+        assessment_outcome="NOT_SUITABLE",
+        evidence={"basis": "historical"},
+        assessed_at="2020-01-01T00:00:00+00:00",
+    )
+    repo.record_assessment_result(result)
+
+    protected = assessment_workflow.protect_historical_assessments(
+        {
+            "run_id": payload["run_id"],
+            "assessments": [
+                {
+                    "opportunity_id": opportunity_id,
+                    "assessment_id": result.assessment_id,
+                    "reason": "verified legacy assessment",
+                }
+            ],
+        }
+    )
+
+    assert protected["ok"]
+    assert protected["protected_assessments"] == 1
+    assert protected["newly_assessed_opportunities"] == 0
+
+
+def test_protect_historical_assessment_rejects_result_created_after_scope() -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    result = AssessmentResult(
+        opportunity_id=opportunity_id,
+        candidate_id="candidate",
+        policy_id="policy",
+        assessment_status="ASSESSED",
+        assessment_outcome="SUITABLE",
+        evidence={"basis": "new"},
+        assessed_at="2999-01-01T00:00:00+00:00",
+    )
+    repo.record_assessment_result(result)
+
+    protected = assessment_workflow.protect_historical_assessments(
+        {
+            "run_id": payload["run_id"],
+            "assessments": [
+                {
+                    "opportunity_id": opportunity_id,
+                    "assessment_id": result.assessment_id,
+                    "reason": "incorrectly claimed as historical",
+                }
+            ],
+        }
+    )
+
+    assert protected["ok"] is False
+    assert protected["error"]["code"] == "INVALID_PROTECTION"
+
+
+def test_finalize_requires_full_scope_and_preserves_protected_history() -> None:
+    payload = _payload("run-finalize-protected", [_raw("old"), _raw("new")])
+    prepared = prepare_assessment(payload)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_ids = prepared["scope"]["opportunity_ids"]
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    for index, opportunity_id in enumerate(opportunity_ids):
+        result = AssessmentResult(
+            opportunity_id=opportunity_id,
+            candidate_id="candidate",
+            policy_id="policy",
+            assessment_status="ASSESSED",
+            assessment_outcome="SUITABLE" if index else "NOT_SUITABLE",
+            evidence={"basis": "explicit historical protection" if index == 0 else "synthetic assessment"},
+            assessed_at=(
+                "2026-01-01T00:00:00+00:00"
+                if index == 0
+                else "2999-01-01T00:00:00+00:00"
+            ),
+        )
+        repo.record_assessment_result(result)
+        if index == 0:
+            repo.protect_assessment(
+                RunProtection(
+                    run_id="run-finalize-protected",
+                    opportunity_id=opportunity_id,
+                    assessment_id=result.assessment_id,
+                    reason="explicitly protected historical assessment",
+                )
+            )
+    for item in repo.list_work_items("run-finalize-protected"):
+        item.status = "ASSESSED" if item.stage == "L2" else "RESOLVED"
+        item.completed_at = "2026-01-01T00:00:00+00:00"
+        repo.record_work_item(item)
+    reconciliation = repo.get_reconciliation("run-finalize-protected")
+    assert reconciliation is not None
+    reconciliation.preserved_count = 1
+    reconciliation.newly_assessed_count = 1
+    reconciliation.terminal_assessed_count = 2
+    reconciliation.pending_count = 0
+    reconciliation.failed_count = 0
+    reconciliation.blocked_count = 0
+    reconciliation.unresolved_identity_count = 0
+    reconciliation.duplicate_nonjob_invalid_count = 0
+    repo.record_reconciliation(reconciliation)
+
+    finalized = finalize_assessment({"run_id": "run-finalize-protected"})
+
+    assert finalized["ok"], finalized.get("error")
+    assert finalized["status"] == "Completed"
+    assert finalized["counts"]["declared_unique_count"] == 2
+    assert finalized["counts"]["protected_assessments"] == 1
+    assert finalized["counts"]["newly_assessed_opportunities"] == 1
+    assert finalized["counts"]["terminal_assessments"] == 2
+    assert finalized["counts"]["terminal_outcomes"] == {
+        "SUITABLE": 1,
+        "NOT_SUITABLE": 1,
+        "INSUFFICIENT_INFORMATION": 0,
+    }
+    assert finalized["dimensions"]["assessment"] == "COMPLETE"
+    assert finalized["dimensions"]["research"] == "NOT_RECORDED"
+    assert len(finalized["ledger"]["metrics"]["raw_listing_ids"]) == 2
+    repeated = finalize_assessment({"run_id": "run-finalize-protected"})
+    assert repeated["ok"]
+    assert repeated["status"] == "Completed"
+    assert repeated["ledger"]["run_id"] == finalized["ledger"]["run_id"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_fragment"),
+    [
+        ("pending", "pending or retryable"),
+        ("failed", "failed work items"),
+        ("blocked", "blocked work items"),
+        ("unresolved", "identity reconciliation"),
+        ("missing", "missing or invalid terminal"),
+        ("invalid", "missing or invalid terminal"),
+    ],
+)
+def test_finalize_rejects_incomplete_scope_states(
+    failure: str, expected_fragment: str
+) -> None:
+    payload, opportunity_id, prepared = _prepare_one()
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    reconciliation = repo.get_reconciliation(payload["run_id"])
+    assert reconciliation is not None
+    if failure in {"missing", "invalid"}:
+        if failure == "invalid":
+            repo.record_assessment_result(
+                AssessmentResult(
+                    opportunity_id=opportunity_id,
+                    candidate_id="candidate",
+                    policy_id="policy",
+                    assessment_status="FAILED",
+                )
+            )
+        reconciliation.terminal_assessed_count = 0
+        reconciliation.newly_assessed_count = 0
+    else:
+        item = next(
+            item for item in repo.list_work_items(payload["run_id"])
+            if item.opportunity_id == opportunity_id
+        )
+        item.status = {
+            "pending": "PENDING",
+            "failed": "FAILED",
+            "blocked": "BLOCKED",
+            "unresolved": "UNRESOLVED_IDENTITY",
+        }[failure]
+        if failure == "unresolved":
+            item.stage = "IDENTITY_RECONCILIATION"
+            item.raw_listing_ids = list(prepared["scope"]["raw_listing_ids"])
+            reconciliation.unresolved_identity_count = 1
+        else:
+            item.stage = "L2"
+        repo.record_work_item(item)
+    repo.record_reconciliation(reconciliation)
+
+    finalized = finalize_assessment({"run_id": payload["run_id"]})
+
+    assert finalized["ok"] is False
+    assert finalized["status"] == "Partial"
+    assert expected_fragment in finalized["error"]["message"]
+
+
+def test_finalize_interruption_before_checkpoint_completion_recovers_on_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    repo.record_assessment_result(
+        AssessmentResult(
+            opportunity_id=opportunity_id,
+            candidate_id="candidate",
+            policy_id="policy",
+            assessment_status="ASSESSED",
+            assessment_outcome="SUITABLE",
+            evidence={"basis": "synthetic"},
+            assessed_at="2999-01-01T00:00:00+00:00",
+        )
+    )
+    for item in repo.list_work_items(payload["run_id"]):
+        item.status = "ASSESSED" if item.stage == "L2" else "RESOLVED"
+        item.completed_at = "2026-01-01T00:00:00+00:00"
+        repo.record_work_item(item)
+    reconciliation = repo.get_reconciliation(payload["run_id"])
+    assert reconciliation is not None
+    reconciliation.newly_assessed_count = 1
+    reconciliation.terminal_assessed_count = 1
+    reconciliation.pending_count = 0
+    repo.record_reconciliation(reconciliation)
+
+    original_put = JsonRunCheckpointRepository.put
+
+    def interrupt_before_completion(self, run_id, checkpoint, **kwargs):
+        if checkpoint.get("status") == "Completed":
+            raise RunCheckpointError("simulated interruption before final checkpoint")
+        original_put(self, run_id, checkpoint, **kwargs)
+
+    monkeypatch.setattr(JsonRunCheckpointRepository, "put", interrupt_before_completion)
+    with pytest.raises(RunCheckpointError, match="simulated interruption"):
+        finalize_assessment({"run_id": payload["run_id"]})
+    status = assessment_workflow.assessment_status({"run_id": payload["run_id"]})
+    assert status["status"] != "Completed"
+
+    monkeypatch.setattr(JsonRunCheckpointRepository, "put", original_put)
+    retried = finalize_assessment({"run_id": payload["run_id"]})
+    assert retried["ok"]
+    assert retried["status"] == "Completed"
+
+
+def test_finalize_rejects_completion_not_visible_on_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload, opportunity_id, _ = _prepare_one()
+    repo = JsonAssessmentRepository(
+        Path(os.environ["JOBQUEST_DATA_DIR"]) / "assessments.json"
+    )
+    result = AssessmentResult(
+        opportunity_id=opportunity_id,
+        candidate_id="candidate",
+        policy_id="policy",
+        assessment_status="ASSESSED",
+        assessment_outcome="SUITABLE",
+        evidence={"basis": "synthetic"},
+        assessed_at="2999-01-01T00:00:00+00:00",
+    )
+    repo.record_assessment_result(result)
+    for item in repo.list_work_items(payload["run_id"]):
+        item.status = "ASSESSED" if item.stage == "L2" else "RESOLVED"
+        item.completed_at = "2026-01-01T00:00:00+00:00"
+        repo.record_work_item(item)
+    reconciliation = repo.get_reconciliation(payload["run_id"])
+    assert reconciliation is not None
+    reconciliation.newly_assessed_count = 1
+    reconciliation.terminal_assessed_count = 1
+    reconciliation.pending_count = 0
+    repo.record_reconciliation(reconciliation)
+    monkeypatch.setattr(JsonAssessmentRepository, "save", lambda self: None)
+
+    finalized = finalize_assessment({"run_id": payload["run_id"]})
+
+    assert finalized["ok"] is False
+    assert finalized["error"]["code"] == "COMMITTED_READBACK_FAILED"

@@ -109,11 +109,11 @@ def _run(
     )
 
 
-def test_schema_and_migration_0005() -> None:
+def test_schema_and_migrations_0008() -> None:
     from scripts.jobquest_db import assert_schema_version
 
     with _connect() as conn:
-        assert assert_schema_version(conn) == "0005"
+        assert assert_schema_version(conn) == "0008"
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT to_regclass('public.llm_calls') IS NOT NULL"
@@ -125,6 +125,10 @@ def test_schema_and_migration_0005() -> None:
                 "AND indexname='llm_calls_logical_attempt_unique'"
             )
             assert cur.fetchone()[0] == 1
+            cur.execute(
+                "SELECT to_regclass('public.run_completion_ledgers') IS NOT NULL"
+            )
+            assert cur.fetchone()[0]
 
 
 def test_durable_commit_and_reopen() -> None:

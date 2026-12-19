@@ -29,6 +29,7 @@ from .screening import L1Result, L2Result, ScreeningDecision
 from .assessment_work_items import (
     AssessmentResult,
     AssessmentWorkItem,
+    RunCompletionLedger,
     RunProtection,
     RunReconciliation,
 )
@@ -140,6 +141,12 @@ class AssessmentRepository(Protocol):
         self, reconciliation: RunReconciliation
     ) -> RunReconciliation: ...
     def get_reconciliation(self, run_id: str) -> RunReconciliation | None: ...
+    def record_completion_ledger(
+        self, ledger: RunCompletionLedger
+    ) -> RunCompletionLedger: ...
+    def get_completion_ledger(
+        self, run_id: str
+    ) -> RunCompletionLedger | None: ...
     def save(self) -> None: ...
 
 
@@ -155,6 +162,7 @@ class InMemoryAssessmentRepository:
         self.assessment_results: list[AssessmentResult] = []
         self.protections: dict[tuple[str, str], RunProtection] = {}
         self.reconciliations: dict[str, RunReconciliation] = {}
+        self.completion_ledgers: dict[str, RunCompletionLedger] = {}
         self._next_id = 1
 
     def _assign(self, item: Any) -> Any:
@@ -406,6 +414,29 @@ class InMemoryAssessmentRepository:
     ) -> RunReconciliation | None:
         return self.reconciliations.get(run_id)
 
+    def record_completion_ledger(
+        self, ledger: RunCompletionLedger
+    ) -> RunCompletionLedger:
+        current = self.completion_ledgers.get(ledger.run_id)
+        if current is not None and {
+            key: value for key, value in current.to_dict().items()
+            if key != "finalized_at"
+        } != {
+            key: value for key, value in ledger.to_dict().items()
+            if key != "finalized_at"
+        }:
+            raise AssessmentRepositoryError(
+                f"run {ledger.run_id!r} already has a conflicting completion ledger"
+            )
+        self.completion_ledgers[ledger.run_id] = ledger
+        self.save()
+        return ledger
+
+    def get_completion_ledger(
+        self, run_id: str
+    ) -> RunCompletionLedger | None:
+        return self.completion_ledgers.get(run_id)
+
     def save(self) -> None:
         return None
 
@@ -424,6 +455,7 @@ class JsonAssessmentRepository:
         self.assessment_results: list[AssessmentResult] = []
         self.protections: dict[tuple[str, str], RunProtection] = {}
         self.reconciliations: dict[str, RunReconciliation] = {}
+        self.completion_ledgers: dict[str, RunCompletionLedger] = {}
         self._next_id = 1
         self._save_depth = 0
         self._load()
@@ -489,6 +521,10 @@ class JsonAssessmentRepository:
         self.reconciliations = {
             str(item["run_id"]): RunReconciliation.from_dict(item)
             for item in raw.get("reconciliations", [])
+        }
+        self.completion_ledgers = {
+            str(item["run_id"]): RunCompletionLedger.from_dict(item)
+            for item in raw.get("completion_ledgers", [])
         }
         ids = [
             int(item.id)
@@ -763,6 +799,29 @@ class JsonAssessmentRepository:
     ) -> RunReconciliation | None:
         return self.reconciliations.get(run_id)
 
+    def record_completion_ledger(
+        self, ledger: RunCompletionLedger
+    ) -> RunCompletionLedger:
+        current = self.completion_ledgers.get(ledger.run_id)
+        if current is not None and {
+            key: value for key, value in current.to_dict().items()
+            if key != "finalized_at"
+        } != {
+            key: value for key, value in ledger.to_dict().items()
+            if key != "finalized_at"
+        }:
+            raise AssessmentRepositoryError(
+                f"run {ledger.run_id!r} already has a conflicting completion ledger"
+            )
+        self.completion_ledgers[ledger.run_id] = ledger
+        self.save()
+        return ledger
+
+    def get_completion_ledger(
+        self, run_id: str
+    ) -> RunCompletionLedger | None:
+        return self.completion_ledgers.get(run_id)
+
     def save(self) -> None:
         if self._save_depth:
             return
@@ -782,6 +841,9 @@ class JsonAssessmentRepository:
             ],
             "reconciliations": [
                 item.to_dict() for item in self.reconciliations.values()
+            ],
+            "completion_ledgers": [
+                item.to_dict() for item in self.completion_ledgers.values()
             ],
         }
         temp_fd, temp_name = tempfile.mkstemp(
@@ -1336,14 +1398,13 @@ class PostgresAssessmentRepository:
                 "WHERE run_id = %s ORDER BY opportunity_id, stage",
                 (run_id,),
             )
+            columns = [
+                getattr(column, "name", None) or column[0]
+                for column in cursor.description
+            ]
             rows = cursor.fetchall()
         return [
-            self._work_item_from_row(
-                {
-                    (getattr(column, "name", None) or column[0]): value
-                    for column, value in zip(cursor.description, row)
-                }
-            )
+            self._work_item_from_row(dict(zip(columns, row)))
             for row in rows
         ]
 
@@ -1463,14 +1524,13 @@ class PostgresAssessmentRepository:
                 "ORDER BY assessment_id DESC",
                 (opportunity_id,),
             )
+            columns = [
+                getattr(column, "name", None) or column[0]
+                for column in cursor.description
+            ]
             rows = cursor.fetchall()
         return [
-            self._assessment_result_from_row(
-                {
-                    (getattr(column, "name", None) or column[0]): value
-                    for column, value in zip(cursor.description, row)
-                }
-            )
+            self._assessment_result_from_row(dict(zip(columns, row)))
             for row in rows
         ]
 
@@ -1510,11 +1570,11 @@ class PostgresAssessmentRepository:
                 "WHERE run_id = %s ORDER BY opportunity_id",
                 (run_id,),
             )
-            rows = cursor.fetchall()
             columns = [
                 getattr(column, "name", None) or column[0]
                 for column in cursor.description
             ]
+            rows = cursor.fetchall()
         return [
             RunProtection(
                 run_id=str(row[columns.index("run_id")]),
@@ -1616,6 +1676,100 @@ class PostgresAssessmentRepository:
             status=str(row["status"]),
             metrics=dict(self._json_value(row.get("metrics")) or {}),
             updated_at=self._timestamp_text(row.get("updated_at")),
+        )
+
+    def record_completion_ledger(
+        self, ledger: RunCompletionLedger
+    ) -> RunCompletionLedger:
+        # Migration 0008 exposes one JSONB document, dimensions. Keep the
+        # ledger's metrics in that same document so the committed row remains
+        # complete without altering the applied migration schema.
+        dimensions_payload = {
+            "status": ledger.dimensions,
+            "metrics": ledger.metrics,
+        }
+        row = self._returning_row(
+            """
+            INSERT INTO run_completion_ledgers (
+                run_id, status, declared_unique_count, preserved_count,
+                newly_assessed_count, terminal_assessed_count, pending_count,
+                failed_count, blocked_count, unresolved_identity_count,
+                duplicate_nonjob_invalid_count, detailed_final_count,
+                assessment_status, dimensions, run_summary
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s::jsonb, %s
+            )
+            ON CONFLICT (run_id) DO NOTHING
+            RETURNING finalized_at
+            """,
+            (
+                ledger.run_id, ledger.status, ledger.declared_unique_count,
+                ledger.preserved_count, ledger.newly_assessed_count,
+                ledger.terminal_assessed_count, ledger.pending_count,
+                ledger.failed_count, ledger.blocked_count,
+                ledger.unresolved_identity_count,
+                ledger.duplicate_nonjob_invalid_count,
+                ledger.detailed_final_count, ledger.assessment_status,
+                _json(dimensions_payload), ledger.run_summary,
+            ),
+        )
+        if row is None:
+            current = self.get_completion_ledger(ledger.run_id)
+            if current is None or {
+                key: value for key, value in current.to_dict().items()
+                if key != "finalized_at"
+            } != {
+                key: value for key, value in ledger.to_dict().items()
+                if key != "finalized_at"
+            }:
+                raise AssessmentRepositoryError(
+                    f"run {ledger.run_id!r} already has a conflicting completion ledger"
+                )
+            return current
+        ledger.finalized_at = self._timestamp_text(row["finalized_at"])
+        return ledger
+
+    def get_completion_ledger(
+        self, run_id: str
+    ) -> RunCompletionLedger | None:
+        row = self._fetch_one(
+            "SELECT * FROM run_completion_ledgers WHERE run_id = %s",
+            (run_id,),
+        )
+        if row is None:
+            return None
+        raw_dimensions = dict(self._json_value(row.get("dimensions")) or {})
+        if (
+            "status" in raw_dimensions
+            and "metrics" in raw_dimensions
+            and set(raw_dimensions) <= {"status", "metrics"}
+        ):
+            dimensions = dict(raw_dimensions.get("status") or {})
+            metrics = dict(raw_dimensions.get("metrics") or {})
+        else:
+            dimensions = raw_dimensions
+            metrics = {}
+        return RunCompletionLedger(
+            run_id=str(row["run_id"]),
+            status=str(row["status"]),
+            finalized_at=self._timestamp_text(row.get("finalized_at")),
+            declared_unique_count=int(row["declared_unique_count"]),
+            preserved_count=int(row["preserved_count"]),
+            newly_assessed_count=int(row["newly_assessed_count"]),
+            terminal_assessed_count=int(row["terminal_assessed_count"]),
+            pending_count=int(row["pending_count"]),
+            failed_count=int(row["failed_count"]),
+            blocked_count=int(row["blocked_count"]),
+            unresolved_identity_count=int(row["unresolved_identity_count"]),
+            duplicate_nonjob_invalid_count=int(
+                row["duplicate_nonjob_invalid_count"]
+            ),
+            detailed_final_count=int(row["detailed_final_count"]),
+            assessment_status=str(row["assessment_status"]),
+            dimensions=dimensions,
+            metrics=metrics,
+            run_summary=str(row.get("run_summary") or ""),
         )
 
     def save(self) -> None:

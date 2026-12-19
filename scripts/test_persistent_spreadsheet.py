@@ -31,6 +31,14 @@ import jobquest_sheets as js  # noqa: E402
 # Function-based fake Google Sheets API
 # ---------------------------------------------------------------------------
 
+def test_completion_ledger_keeps_base_sheet_schemas_unchanged():
+    assert len(js.TRACKER_HEADERS) == 22
+    assert len(js.RUN_HEADERS) == 20
+    assert js.build_run_row(
+        {"run_id": "scoped", "assessment_scope": True, "run_status": "Completed"}
+    )[2] == "Partial"
+
+
 def fake_request(payload):
     return SimpleNamespace(execute=lambda: payload)
 

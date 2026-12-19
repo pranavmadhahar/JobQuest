@@ -1184,8 +1184,6 @@ def _run_pipeline_impl(
 
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id is required")
-    if not raw_listings:
-        raise ValueError("raw_listings must contain at least one listing")
 
     if l2_handler is not None:
         dependencies.l2_handler = l2_handler
@@ -1214,14 +1212,9 @@ def _run_pipeline_impl(
             if value is not None:
                 submission_index[(opportunity_id, stage)] = value
                 submission_metadata[(opportunity_id, stage)] = item
-    if (
-        dependencies.run_repository is not None
-        and getattr(dependencies.run_repository, "get", None) is not None
-    ):
-        existing = dependencies.run_repository.get(run_id)
-        if existing is not None and getattr(existing, "status", None) == "Completed":
-            return existing
-
+    scoped_assessment_run = (
+        scope_to_input_raw_listings or assessment_submissions is not None
+    )
     checkpoint_repository = getattr(dependencies, "run_checkpoint_repository", None)
     checkpoint = (
         checkpoint_repository.get(run_id)
@@ -1229,6 +1222,51 @@ def _run_pipeline_impl(
         and getattr(checkpoint_repository, "get", None) is not None
         else None
     )
+    if checkpoint is not None and checkpoint.get("assessment_scope") is True:
+        scoped_assessment_run = True
+    assessment_repository = getattr(dependencies, "assessment_repository", None)
+    reconciliation_reader = getattr(assessment_repository, "get_reconciliation", None)
+    if callable(reconciliation_reader) and reconciliation_reader(run_id) is not None:
+        scoped_assessment_run = True
+    scope_to_input_raw_listings = scoped_assessment_run
+    completion_ledger = None
+    if scoped_assessment_run:
+        ledger_repository = getattr(dependencies, "assessment_repository", None)
+        ledger_getter = getattr(ledger_repository, "get_completion_ledger", None)
+        if callable(ledger_getter):
+            completion_ledger = ledger_getter(run_id)
+    scoped_completion_is_authorized = (
+        scoped_assessment_run
+        and completion_ledger is not None
+        and getattr(completion_ledger, "status", None) == "COMPLETE"
+        and getattr(completion_ledger, "run_id", None) == run_id
+        and checkpoint is not None
+        and checkpoint.get("status") == "Completed"
+        and checkpoint.get("completion_ledger") == run_id
+        and isinstance(checkpoint.get("result"), Mapping)
+        and checkpoint["result"].get("status") == "Completed"
+    )
+    if (
+        scoped_assessment_run
+        and checkpoint is not None
+        and checkpoint.get("status") == "Completed"
+        and not scoped_completion_is_authorized
+    ):
+        # An assessment run must never be resumed from a pre-authority
+        # Completed checkpoint. A completion ledger plus a finalize-written
+        # marker is the only scoped path that may return the completed result.
+        # Partial checkpoints remain resumable so completed preliminary work
+        # is not discarded when a final submission follows a preliminary one.
+        existing = None
+        checkpoint = None
+    elif (
+        dependencies.run_repository is not None
+        and getattr(dependencies.run_repository, "get", None) is not None
+    ):
+        existing = dependencies.run_repository.get(run_id)
+        if existing is not None and getattr(existing, "status", None) == "Completed":
+            return existing
+
     if checkpoint is not None and checkpoint.get("status") == "Completed":
         result = PipelineResult.from_dict(checkpoint["result"])
         if (
@@ -1241,6 +1279,9 @@ def _run_pipeline_impl(
     repository = dependencies.opportunity_repository or InMemoryOpportunityRepository()
     screening = dependencies.assessment_repository or InMemoryAssessmentRepository()
     ledger = dependencies.ledger or LLMCallLedger()
+
+    if not raw_listings:
+        raise ValueError("raw_listings must contain at least one listing")
 
     rules = load_l1_rules(
         {"l1_rules": list(l1_rules)} if l1_rules is not None else None
@@ -1476,6 +1517,11 @@ def _run_pipeline_impl(
             result=result,
         )
         payload["coverage"] = coverage
+        if scope_to_input_raw_listings:
+            payload["assessment_scope"] = True
+            checkpoint_result = payload.get("result")
+            if isinstance(checkpoint_result, dict):
+                checkpoint_result["assessment_scope"] = True
         if hasattr(checkpoint_repository, "put"):
             checkpoint_repository.put(
                 run_id,
@@ -2509,11 +2555,16 @@ def _run_pipeline_impl(
     # status reflects the completed accounting, not an empty pre-checklist.
     checklist_inputs.checklist_failures = failures
     status = derive_run_status(checklist_inputs)
+    if scope_to_input_raw_listings and status == "Completed":
+        # Assessment workflows are only eligible for the explicit, durable
+        # finalize gate after the committed result/readback reconciliation.
+        status = "ReadyToFinalize"
     stages["reporting"] = "completed"
 
     run_record = {
         "run_id": run_id,
         "run_status": status,
+        "assessment_scope": bool(scope_to_input_raw_listings),
         "candidate_profile_version": str(
             candidate.get("schema_version") or "1"
         ),
@@ -2627,7 +2678,12 @@ def _run_pipeline_impl(
         errors=errors,
         generated_at=generated_at,
     )
-    save_checkpoint(status, result.to_dict())
+    checkpoint_status = (
+        "Partial"
+        if scope_to_input_raw_listings and status == "ReadyToFinalize"
+        else status
+    )
+    save_checkpoint(checkpoint_status, result.to_dict())
     if (
         dependencies.run_repository is not None
         and hasattr(dependencies.run_repository, "put")

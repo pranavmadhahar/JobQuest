@@ -63,3 +63,17 @@ def register(ctx):
         schema=schemas.JOBQUEST_ASSESSMENT_STATUS,
         handler=handlers["jobquest_assessment_status"],
     )
+
+    ctx.register_tool(
+        name="jobquest_protect_historical_assessments",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_PROTECT_HISTORICAL_ASSESSMENTS,
+        handler=handlers["jobquest_protect_historical_assessments"],
+    )
+
+    ctx.register_tool(
+        name="jobquest_finalize_assessment",
+        toolset="jobquest",
+        schema=schemas.JOBQUEST_FINALIZE_ASSESSMENT,
+        handler=handlers["jobquest_finalize_assessment"],
+    )

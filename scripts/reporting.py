@@ -447,7 +447,11 @@ def build_run_row_v2(
         value("run_id", "Run ID")
         or f"RUN-{_text(value('run_id')) or 'UNKNOWN'}",
         value("run_date", "Run Date") or "",
-        value("run_status", "Run Status") or "Partial",
+        (
+            "Partial"
+            if record.get("assessment_scope")
+            else value("run_status", "Run Status") or "Partial"
+        ),
         value("candidate_profile_version", "Candidate Profile Version") or "",
         value("sources_configured", "Sources Configured") or "",
         value("sources_successfully_searched", "Sources Successfully Searched") or "",

@@ -21,6 +21,7 @@ from scripts.assessment_work_items import (
     AssessmentResult,
     AssessmentValidationError,
     AssessmentWorkItem,
+    RunCompletionLedger,
     RunProtection,
     RunReconciliation,
     is_terminal_assessment_result,
@@ -184,6 +185,26 @@ def test_assessment_result_supersedes_previous_current_result() -> None:
     assert old.is_current is False
     assert new.supersedes_id == old.assessment_id
     assert len(repo.list_assessment_results("opportunity-1")) == 2
+
+
+def test_completion_ledger_accounts_for_30_protected_plus_1108_new() -> None:
+    ledger = RunCompletionLedger(
+        run_id="synthetic-1138-count-fixture",
+        declared_unique_count=1138,
+        preserved_count=30,
+        newly_assessed_count=1108,
+        terminal_assessed_count=1138,
+        metrics={
+            "raw_record_count": 1138,
+            "unique_opportunity_count": 1138,
+            "protected_opportunity_ids": [f"protected-{i}" for i in range(30)],
+            "newly_assessed_opportunity_ids": [f"new-{i}" for i in range(1108)],
+        },
+    )
+    assert ledger.declared_unique_count == 1138
+    assert ledger.preserved_count == 30
+    assert ledger.newly_assessed_count == 1108
+    assert ledger.terminal_assessed_count == 1138
 
 
 def test_protected_historical_assessments_are_preserved_not_newly_assessed() -> None:

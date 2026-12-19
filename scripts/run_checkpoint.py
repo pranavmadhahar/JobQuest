@@ -132,6 +132,43 @@ class PostgresRunCheckpointRepository:
         policy_id: str = "policy",
     ) -> None:
         status = str(payload.get("status") or "Partial")
+        if status == "Completed":
+            scoped = self._fetch_one(
+                "SELECT run_id FROM run_reconciliations WHERE run_id = %s",
+                (run_id,),
+            )
+            if scoped is not None:
+                result = payload.get("result")
+                ledger = self._fetch_one(
+                    "SELECT status, declared_unique_count, preserved_count, "
+                    "newly_assessed_count, terminal_assessed_count, "
+                    "pending_count, failed_count, blocked_count, "
+                    "unresolved_identity_count "
+                    "FROM run_completion_ledgers WHERE run_id = %s",
+                    (run_id,),
+                )
+                if (
+                    payload.get("assessment_scope") is not True
+                    or payload.get("completion_ledger") != run_id
+                    or not isinstance(result, Mapping)
+                    or result.get("completion_ledger") != run_id
+                    or result.get("status") != "Completed"
+                    or ledger is None
+                    or ledger.get("status") != "COMPLETE"
+                    or int(ledger.get("declared_unique_count") or 0)
+                    != int(ledger.get("terminal_assessed_count") or 0)
+                    or int(ledger.get("preserved_count") or 0)
+                    + int(ledger.get("newly_assessed_count") or 0)
+                    != int(ledger.get("terminal_assessed_count") or 0)
+                    or int(ledger.get("pending_count") or 0) != 0
+                    or int(ledger.get("failed_count") or 0) != 0
+                    or int(ledger.get("blocked_count") or 0) != 0
+                    or int(ledger.get("unresolved_identity_count") or 0) != 0
+                ):
+                    raise RunCheckpointError(
+                        "assessment-scoped runs can be marked Completed only "
+                        "by a verified completion-ledger finalize"
+                    )
         stages = payload.get("stages") or {}
         current_stage = ""
         for name, stage_status in stages.items():
@@ -232,5 +269,66 @@ class JsonRunCheckpointRepository:
         payload: Mapping[str, Any],
         **kwargs: Any,
     ) -> None:
+        current = self._checkpoints.get(run_id, {})
+        status = str(payload.get("status") or "Partial")
+        assessment_store: Mapping[str, Any] = {}
+        if status == "Completed":
+            try:
+                loaded_store = json.loads(
+                    (self.path.parent / "assessments.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                if isinstance(loaded_store, Mapping):
+                    assessment_store = loaded_store
+            except (OSError, json.JSONDecodeError):
+                assessment_store = {}
+        reconciliations = assessment_store.get("reconciliations", [])
+        persisted_scope = any(
+            isinstance(item, Mapping) and item.get("run_id") == run_id
+            for item in reconciliations
+        )
+        scoped = bool(
+            payload.get("assessment_scope")
+            or current.get("assessment_scope")
+            or persisted_scope
+        )
+        if status == "Completed" and scoped:
+            result = payload.get("result")
+            ledgers = assessment_store.get("completion_ledgers", [])
+            ledger = next(
+                (
+                    item for item in ledgers
+                    if isinstance(item, Mapping) and item.get("run_id") == run_id
+                ),
+                None,
+            )
+            if (
+                payload.get("completion_ledger") != run_id
+                or not isinstance(result, Mapping)
+                or result.get("status") != "Completed"
+                or result.get("completion_ledger") != run_id
+                or not isinstance(ledger, Mapping)
+                or ledger.get("status") != "COMPLETE"
+                or int(ledger.get("declared_unique_count") or 0)
+                != int(ledger.get("terminal_assessed_count") or 0)
+                or int(ledger.get("preserved_count") or 0)
+                + int(ledger.get("newly_assessed_count") or 0)
+                != int(ledger.get("terminal_assessed_count") or 0)
+                or any(
+                    int(ledger.get(name) or 0) != 0
+                    for name in (
+                        "pending_count",
+                        "failed_count",
+                        "blocked_count",
+                        "unresolved_identity_count",
+                        "duplicate_nonjob_invalid_count",
+                    )
+                )
+            ):
+                raise RunCheckpointError(
+                    "assessment-scoped runs can be marked Completed only "
+                    "by a verified completion-ledger finalize"
+                )
         self._checkpoints[run_id] = copy.deepcopy(dict(payload))
         self._save()
