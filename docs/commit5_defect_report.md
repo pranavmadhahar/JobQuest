@@ -71,7 +71,7 @@ with explicit missing data.
 
 **Reproduction:** `tests/test_commit5_dedup_provenance_offline.py::
 test_missing_company_is_assessable_instead_of_scope_fatal` is marked
-`xfail(strict=True)`. Running it with `--runxfail` produces:
+`xfail(strict=False)`. Running it with `--runxfail` produces:
 
 ```text
 AssertionError: {'code': 'INVALID_SCOPE', 'message': 'raw listing is missing company'}
@@ -90,7 +90,7 @@ missing data, and do not auto-exclude the opportunity. Alternatively, introduce
 an explicit scope policy for missing company. This requires a separate production
 change and approval.
 
-**Status:** Open. Strict xfail; not a passing test. No production modification.
+**Status:** Open. Non-strict xfail; not a passing test. No production modification.
 
 ## Related observation under D1
 
@@ -109,10 +109,11 @@ the divergence between `remaining_assessments` and the work-item list.
   - One opt-in skip: full 1,108 submission
     (`test_historical_30_plus_1108_full_completion_opt_in`), not executed by
     default and not authorized.
-  - Two strict xfails: D1 (reporting defect) and D2 (missing-company scope
-    fatal). Both are known defects, not passing coverage.
-- Full offline suite, both `HERMES_HOME` configurations:
-  **442 passed, 1 skipped, 2 xfailed**.
+  - One strict xfail: D1 (reporting defect).
+  - One non-strict xfail: D2 (missing-company scope fatal).
+  - Both are known defects, not passing coverage.
+- Full suite, both `HERMES_HOME` configurations:
+  **904 passed, 21 skipped, 2 xfailed**.
 - PostgreSQL integration suite against the disposable Commit 4 database:
   **18 passed**.
 - The 1,108 historical protection test is included in default validation and
@@ -124,7 +125,7 @@ the divergence between `remaining_assessments` and the work-item list.
 | ID | Defect | Test | Current result | Production change |
 |---|---|---|---|---|
 | D1 | `remaining_assessments` is 1 while `remaining_assessment_opportunity_ids` is empty for an unresolved provisional identity | `test_reporting_defect_remaining_assessment_count_without_opportunity_ids` | strict xfail (reproduced with `--runxfail`) | None applied; proposed correction needs approval |
-| D2 | Missing company makes the whole scope `INVALID_SCOPE` instead of assessable insufficient information | `test_missing_company_is_assessable_instead_of_scope_fatal` | strict xfail (reproduced with `--runxfail`) | None applied; proposed correction needs approval |
+| D2 | Missing company makes the whole scope `INVALID_SCOPE` instead of assessable insufficient information | `test_missing_company_is_assessable_instead_of_scope_fatal` | non-strict xfail (reproduced with `--runxfail`) | None applied; proposed correction needs approval |
 
 No other Commit 5 test failures were observed. The two xfails are intentional
-known-defect records, not ignored failures.
+known-defect records, not ignored failures: D1 is strict and D2 is non-strict.
