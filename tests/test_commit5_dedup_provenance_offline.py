@@ -17,6 +17,7 @@ from tests.commit5_support import (
     raw,
     raw_without_identity,
     repository,
+    status,
     submit,
 )
 
@@ -148,11 +149,13 @@ def test_deduplication_provenance_and_ambiguous_identity_block_completion() -> N
     assert submitted["ok"], submitted.get("error")
     assert submitted["counts"]["terminal_assessments"] == 2
     assert submitted["counts"]["remaining_assessments"] == 1
-    assert submitted["counts"]["remaining_work_items"] == 2
-    assert submitted["counts"]["unresolved_identity_work_items"] == 2
+    # One ambiguous raw now yields one unresolved identity work item; the
+    # duplicate identity item produced by the old resubmit path is gone.
+    assert submitted["counts"]["remaining_work_items"] == 1
+    assert submitted["counts"]["unresolved_identity_work_items"] == 1
 
     items = repository().list_work_items(run_id)
-    assert len(items) == 4
+    assert len(items) == 3
     assessed_l2 = [
         item
         for item in items
@@ -166,11 +169,9 @@ def test_deduplication_provenance_and_ambiguous_identity_block_completion() -> N
     )
     assert len(duplicate_assessed.raw_listing_ids) == 2
     identity_items_after = [
-        item
-        for item in items
-        if item.stage == "IDENTITY_RECONCILIATION"
+        item for item in items if item.stage == "IDENTITY_RECONCILIATION"
     ]
-    assert len(identity_items_after) == 2
+    assert len(identity_items_after) == 1
     assert all(
         item.status == "UNRESOLVED_IDENTITY"
         for item in identity_items_after
@@ -178,6 +179,20 @@ def test_deduplication_provenance_and_ambiguous_identity_block_completion() -> N
     assert any(
         ambiguous_raw_id in item.raw_listing_ids
         for item in identity_items_after
+    )
+
+    current = status(run_id)
+    assert current["ok"], current.get("error")
+    assert current["counts"]["terminal_assessments"] == 2
+    assert current["counts"]["remaining_assessments"] == 1
+    assert current["counts"]["remaining_work_items"] == 1
+    assert current["counts"]["unresolved_identity_work_items"] == 1
+    provisional_id = identity_items_after[0].opportunity_id
+    assert current["counts"]["remaining_assessment_opportunity_ids"] == [
+        provisional_id
+    ]
+    assert current["counts"]["remaining_assessments"] == len(
+        current["counts"]["remaining_assessment_opportunity_ids"]
     )
 
     rejected = finalize(run_id)
@@ -188,15 +203,6 @@ def test_deduplication_provenance_and_ambiguous_identity_block_completion() -> N
     ]
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "Missing company currently makes prepare fail with INVALID_SCOPE "
-        "'raw listing is missing company'; the desired behavior is an explicit "
-        "INSUFFICIENT_INFORMATION assessment with missing_information. "
-        "See docs/commit5_defect_report.md D1."
-    ),
-)
 def test_missing_company_is_assessable_instead_of_scope_fatal() -> None:
     run_id = "commit5-missing-company"
     payload_data = payload(
@@ -213,6 +219,7 @@ def test_missing_company_is_assessable_instead_of_scope_fatal() -> None:
     prepared = prepare(payload_data)
     assert prepared["ok"], prepared.get("error")
     assert prepared["counts"]["total_work_items"] == 1
+    assert prepared["scope"]["unresolved_identity_count"] == 0
     opportunity_id = prepared["scope"]["opportunity_ids"][0]
 
     submitted = submit(
@@ -240,3 +247,10 @@ def test_missing_company_is_assessable_instead_of_scope_fatal() -> None:
         "NOT_SUITABLE": 0,
         "INSUFFICIENT_INFORMATION": 1,
     }
+    result = repository().current_assessment_result(
+        opportunity_id, "candidate", "policy"
+    )
+    assert result is not None
+    assert result.assessment_outcome == "INSUFFICIENT_INFORMATION"
+    assert "company name" in result.missing_information
+    assert result.evidence["evidence"]["basis"] == "synthetic_missing_company"

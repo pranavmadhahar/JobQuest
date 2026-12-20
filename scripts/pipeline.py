@@ -61,7 +61,7 @@ from .llm_calls import (
     utc_now,
 )
 from .llm_retry import retry_delay_seconds
-from .normalization import normalize_raw_listing
+from .normalization import content_hash, normalize_raw_listing
 from .opportunity_repository import (
     InMemoryOpportunityRepository,
     JsonOpportunityRepository,
@@ -675,6 +675,40 @@ def _opportunity_key(raw: Mapping[str, Any]) -> str:
     if raw.get("source_posting_id"):
         return "posting:" + str(raw.get("source_posting_id") or "").casefold()
     return "content:" + str(raw.get("content_hash") or "")
+
+
+def _opportunity_key_for_record(record: Mapping[str, Any]) -> str:
+    """Derive a pipeline identity key from a stored opportunity record.
+
+    Pipeline runs are resumed and resubmitted; without consulting already
+    persisted opportunities, a content-keyed raw listing can create a second
+    provisional opportunity on every run. That duplicate then produces a second
+    unresolved identity work item and hides the true remaining-assessment ID
+    from ``assessment_status``. The key mirrors ``_opportunity_key`` so an
+    existing opportunity is reused rather than duplicated.
+    """
+
+    canonical_url = str(record.get("canonical_url") or "").strip()
+    if canonical_url:
+        return "url:" + canonical_url.casefold()
+    for alias in record.get("aliases") or []:
+        if (
+            str(alias.get("alias_type") or "") == "source_posting_id"
+            and str(alias.get("alias_value") or "").strip()
+        ):
+            return "posting:" + str(alias.get("alias_value")).casefold()
+    content = {
+        "job_title": record.get("job_title", ""),
+        "company": record.get("company", ""),
+        "location": record.get("location", ""),
+        "job_url": canonical_url,
+        "description": record.get("description", ""),
+        "work_mode": record.get("work_mode", ""),
+        "employment_type": record.get("employment_type", ""),
+        "experience_required": record.get("experience_required", ""),
+        "key_skills": record.get("key_skills", []),
+    }
+    return "content:" + content_hash(content)
 
 
 def _ensure_opportunity(
@@ -1320,7 +1354,14 @@ def _run_pipeline_impl(
     # the batch. Canonical URL and source posting ID are reliable; content hash
     # is the fallback only when neither is available. This prevents speculative
     # merges of same title/company/location listings with different content.
+    # Reuse opportunities already persisted by an earlier prepare/resume so a
+    # resubmitted raw does not create a speculative duplicate. This is the
+    # content-keyed fallback path where the pipeline has no URL/posting ID.
     opportunity_by_key: dict[str, str] = {}
+    for existing in repository.list_opportunities():
+        key = _opportunity_key_for_record(existing)
+        if key:
+            opportunity_by_key.setdefault(key, str(existing.get("opportunity_id") or ""))
     for raw in saved_raw:
         key = _opportunity_key(raw)
         linked_id = str(raw.get("linked_opportunity_id") or "")
@@ -1330,6 +1371,12 @@ def _run_pipeline_impl(
             opportunity_by_key[key] = linked_id
             continue
         if key in opportunity_by_key:
+            # Reuse the persisted opportunity and keep the raw linked to it so
+            # the subsequent identity resolution sees the same provisional
+            # identity on prepare and submit. Without this, a resubmitted
+            # content-keyed raw can resolve ambiguously against a different
+            # first candidate and create a second identity work item.
+            raw["linked_opportunity_id"] = opportunity_by_key[key]
             continue
         opportunity = {
             "opportunity_id": "",

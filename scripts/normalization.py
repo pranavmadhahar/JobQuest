@@ -303,8 +303,11 @@ def normalize_raw_listing(
 
     if not title:
         raise ValueError("raw listing is missing job title")
-    if not company:
-        raise ValueError("raw listing is missing company")
+    # Company is not a scope gate. A missing company is a data gap that identity
+    # resolution and assessment must account for explicitly; rejecting the whole
+    # listing here would make one absent field invalidate the entire scope.
+    # A missing job title remains invalid: without a title there is no usable
+    # opportunity identity or assessment target.
 
     canonical_url = job_url
     ingest_key = compute_ingest_key(

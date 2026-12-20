@@ -1186,10 +1186,29 @@ def assessment_status(payload: Mapping[str, Any]) -> dict[str, Any]:
             and protections[opportunity_id].assessment_id
             == terminal_results[opportunity_id].assessment_id
         ]
-        remaining_assessment_ids = sorted(set(opportunity_ids) - set(terminal_ids))
-        remaining_assessments = len(remaining_assessment_ids) + int(
-            metrics.get("unresolved_identity_count") or 0
+        remaining_scope_ids = set(opportunity_ids) - set(terminal_ids)
+        provisional_ids = {
+            str(item)
+            for item in (metrics.get("provisional_opportunity_ids") or [])
+        }
+        # Unresolved identity work items are the durable record of the same
+        # cases. Include their IDs as a fallback so a stale metrics snapshot
+        # cannot hide an unresolved identity from the detailed list.
+        unresolved_identity_ids = {
+            item.opportunity_id
+            for item in items
+            if item.stage == "IDENTITY_RECONCILIATION"
+            and item.status == "UNRESOLVED_IDENTITY"
+        }
+        # An unresolved provisional identity is a real remaining assessment
+        # even when it is not a scoped opportunity. Keep it visible in the ID
+        # list and count it once, not once per scope opportunity or per work
+        # item.
+        remaining_assessment_ids = sorted(
+            (remaining_scope_ids | provisional_ids | unresolved_identity_ids)
+            - set(terminal_ids)
         )
+        remaining_assessments = len(remaining_assessment_ids)
         invalid_count = int(metrics.get("invalid_raw_listing_count") or 0)
         ready = (
             counts["remaining_work_items"] == 0

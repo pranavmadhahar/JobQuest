@@ -210,6 +210,12 @@ def test_mixed_scope_has_terminal_or_explicit_unresolved_and_never_false_complet
     assert all(
         item["status"] == "UNRESOLVED_IDENTITY" for item in identity_items
     )
+    assert current_status["counts"]["remaining_assessments"] == len(
+        current_status["counts"]["remaining_assessment_opportunity_ids"]
+    )
+    assert current_status["counts"]["remaining_assessment_opportunity_ids"] == [
+        identity_items[0]["opportunity_id"]
+    ]
     assert len({raw_id for item in identity_items for raw_id in item["raw_listing_ids"]}) == 1
     assert current_status["counts"]["terminal_outcomes"] == {
         "SUITABLE": 6,
@@ -240,16 +246,7 @@ def test_mixed_scope_has_terminal_or_explicit_unresolved_and_never_false_complet
     assert "identity reconciliation is unresolved" in finalized["error"]["message"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known reporting defect (D1): assessment_status reports "
-        "remaining_assessments=1 while "
-        "remaining_assessment_opportunity_ids is [] when the remaining "
-        "work is an unresolved provisional identity."
-    ),
-)
-def test_reporting_defect_remaining_assessment_count_without_opportunity_ids() -> None:
+def test_unresolved_identity_remains_visible_in_status_counts_and_work_items() -> None:
     _seed_ambiguous_candidates()
     payload_data = payload(
         "commit5-report",
@@ -281,6 +278,8 @@ def test_reporting_defect_remaining_assessment_count_without_opportunity_ids() -
     assert submitted["ok"], submitted.get("error")
     assert submitted["counts"]["terminal_assessments"] == 1
     assert submitted["counts"]["remaining_assessments"] == 1
+    assert submitted["counts"]["remaining_work_items"] == 1
+    assert submitted["counts"]["unresolved_identity_work_items"] == 1
 
     current = status("commit5-report")
     assert current["ok"], current.get("error")
@@ -291,18 +290,26 @@ def test_reporting_defect_remaining_assessment_count_without_opportunity_ids() -
         for item in current["work_items"]
         if item["stage"] == "IDENTITY_RECONCILIATION"
     ]
-    assert len(identity_items) >= 1
+    assert len(identity_items) == 1
     assert all(
         item["status"] == "UNRESOLVED_IDENTITY" for item in identity_items
     )
-    # Reproduction of D1: the remaining work is the unresolved provisional
-    # identity, so the count is one but the opportunity-ID list is empty.
-    assert current["counts"]["remaining_assessment_opportunity_ids"] == []
-    # The reporting contract is the xfailed assertion: a remaining assessment
-    # must identify the opportunity even when the work item is a provisional
-    # identity reconciliation.  Replace this xfail with a passing regression
-    # test only after the reporting fix is separately approved.
-    assert current["counts"]["remaining_assessment_opportunity_ids"] != []
+    provisional_id = identity_items[0]["opportunity_id"]
+    assert provisional_id not in scope_ids
+    assert current["counts"]["remaining_assessment_opportunity_ids"] == [
+        provisional_id
+    ]
+    assert current["counts"]["remaining_assessments"] == len(
+        current["counts"]["remaining_assessment_opportunity_ids"]
+    )
+    ambiguous_raw_id = identity_items[0]["raw_listing_ids"][0]
+    assert len(identity_items[0]["raw_listing_ids"]) == 1
+    assert ambiguous_raw_id in current["scope"]["raw_listing_ids"]
+
+    rejected = finalize("commit5-report")
+    assert rejected["ok"] is False
+    assert rejected["status"] == "Partial"
+    assert "identity reconciliation is unresolved" in rejected["error"]["message"]
 
 
 def test_historical_30_plus_1108_protects_existing_and_scopes_new_work() -> None:
