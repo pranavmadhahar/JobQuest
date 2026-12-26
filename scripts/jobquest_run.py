@@ -18,7 +18,7 @@ The process is fail-closed:
   Sheets configuration or injects them. Gmail remains disabled unless the
   request enables it and an authorized sender/state is available.
 
-The JSON contract is documented in docs/jobquest-v1-runner.md.
+The JSON contract is documented in `docs/developer/jobquest-v1-runner.md`.
 """
 
 from __future__ import annotations

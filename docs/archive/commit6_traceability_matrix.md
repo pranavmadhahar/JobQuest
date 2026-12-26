@@ -13,11 +13,11 @@
 | File | Purpose in Commit 6 | Key content |
 |---|---|---|
 | `README.md` | Current repository overview and operational limits | Ten plugin tools (three discovery, two Resume, five assessment); ten PostgreSQL migrations `0001`–`0008` with production recorded at `0004`; Doctor 10 tools; D1/D2 open; links to the new guide and this matrix; Sheets/Gmail/C8 historical evidence without presenting it as a live full run. |
-| `docs/assessment-completion-and-operations.md` | Current architecture/operations guide | The complete-assessment invariant; canonical terminal vs. pending/failed/blocked/unresolved states; L1 validation and L2 contextual screening; finalization gates, scope completeness, reconciliation, committed-row readback, and idempotency; the 30 + 1,108 historical procedure and dedup views; preparation/submission/finalization/status, batching/checkpoint/resume, partial/failed/completed semantics, database prerequisites; independent status dimensions and Sheets/Gmail compatibility; D1/D2 and opt-in limitations; commands and warnings. |
-| `docs/commit6_traceability_matrix.md` | This review matrix | Changed files, requirement-to-document/test map, validation results, defect/limitation status, review checklist, and commit/boundary state. |
+| `docs/developer/assessment-completion-and-operations.md` | Current architecture/operations guide | The complete-assessment invariant; canonical terminal vs. pending/failed/blocked/unresolved states; L1 validation and L2 contextual screening; finalization gates, scope completeness, reconciliation, committed-row readback, and idempotency; the 30 + 1,108 historical procedure and dedup views; preparation/submission/finalization/status, batching/checkpoint/resume, partial/failed/completed semantics, database prerequisites; independent status dimensions and Sheets/Gmail compatibility; D1/D2 and opt-in limitations; commands and warnings. |
+| `docs/archive/commit6_traceability_matrix.md` | This review matrix | Changed files, requirement-to-document/test map, validation results, defect/limitation status, review checklist, and commit/boundary state. |
 | `docs/jobquest-v1-implementation-status.md` | Historical/superseded snapshot (retained locally; not part of this publication) | Adds a snapshot note, a pointer to the current architecture/operations guide, and a Commit 6 current-evidence line while preserving the 2026-12-19 historical rows. |
-| `docs/jobquest-v1-runner.md` | Runner/plugin path accuracy | Ten tool registrations instead of seven; migrations `0001`–`0008` with production at `0004`; current offline/PostgreSQL results (`904/21/2`, `11/1/2`, `18`); notes the 2026-12-18 evidence was at seven tools and the active gateway remains stale/unverified. |
-| `docs/commit5_defect_report.md` | Documentation correction for the Commit 5 defect report | Corrects D2's classification from strict to non-strict xfail in the reproduction, status, test inventory, and defect-summary table; D1 remains strict. No production behavior or test change. |
+| `docs/developer/jobquest-v1-runner.md` | Runner/plugin path accuracy | Ten tool registrations instead of seven; migrations `0001`–`0008` with production at `0004`; current offline/PostgreSQL results (`904/21/2`, `11/1/2`, `18`); notes the 2026-12-18 evidence was at seven tools and the active gateway remains stale/unverified. |
+| `docs/archive/commit5_defect_report.md` | Documentation correction for the Commit 5 defect report | Corrects D2's classification from strict to non-strict xfail in the reproduction, status, test inventory, and defect-summary table; D1 remains strict. No production behavior or test change. |
 
 Six files are changed by Commit 6: the six rows above. No production code, migrations, schemas, fixtures, or runtime behavior are changed.
 
@@ -42,7 +42,7 @@ Six files are changed by Commit 6: the six rows above. No production code, migra
 - Pyright: **0 errors, 0 warnings, 0 informations**. Plugin validation passed; doctor: **12 tools, 0 hooks**, with private-core import compatibility warning at `plugins/hermes/tools.py:62`.
 - Repository head and disposable database: schema `0009`; production remains recorded at `0004`. The 18-test PostgreSQL integration suite passed against the historical disposable 0008 database; it was not rerun against the operational 0009 database because its test fixture truncates application tables.
 - D1 and D2 are resolved with production changes and passing tests; no D1/D2 xfails remain. The full 1,108 submission remains opt-in and was not executed.
-- Controlled run `jq-step2-20261224t131500z`: Completed/COMPLETE, ledger COMPLETE, 1 protected + 3 newly assessed, 4 terminal assessments, 10/10 work items assessed; no completed record was modified during closure. Scope revision table has 0 rows for this original single scope; reconciliation metrics and ledger contain its scope ID/fingerprints. See `docs/assessment-completion-and-operations.md` §1.6.
+- Controlled run `jq-step2-20261224t131500z`: Completed/COMPLETE, ledger COMPLETE, 1 protected + 3 newly assessed, 4 terminal assessments, 10/10 work items assessed; no completed record was modified during closure. Scope revision table has 0 rows for this original single scope; reconciliation metrics and ledger contain its scope ID/fingerprints. See `docs/developer/assessment-completion-and-operations.md` §1.6.
 - No production database migration, external discovery, Sheets write, Gmail send/draft/OAuth refresh, gateway use, staging, commit, push or destructive cleanup occurred.
 
 ## 3. Historical Commit 6 validation results
@@ -97,11 +97,11 @@ Commit 7 resolves D1 and D2 with production fixes and passing commit7 regression
 
 ## 7. Related documents
 
-- [Assessment Completion and Operations](assessment-completion-and-operations.md) — current architecture/operations guide.
+- [Assessment Completion and Operations](../developer/assessment-completion-and-operations.md) — current architecture/operations guide.
 - V1 Implementation Status — historical/superseded implementation/status matrix (retained locally; not part of this publication).
 - [V1 Implementation Plan](jobquest-v1-implementation-plan.md) — frozen product/technical baseline.
 - [Commit 5 Traceability Matrix](commit5_traceability_matrix.md) — Commit 5 implementation/defect verification.
 - [Commit 5 Defect Report](commit5_defect_report.md) — D1/D2 reproduction and status.
-- [Runner Documentation](jobquest-v1-runner.md) — runner/plugin path, operations, and limits.
-- [CLI Contract](cli-contract.md) — CLI operations and response contracts.
-- [Source Adapter Contracts](source-adapter-contracts.md) — source/provider interfaces.
+- [Runner Documentation](../developer/jobquest-v1-runner.md) — runner/plugin path, operations, and limits.
+- [CLI Contract](../developer/cli-contract.md) — CLI operations and response contracts.
+- [Source Adapter Contracts](../developer/source-adapter-contracts.md) — source/provider interfaces.

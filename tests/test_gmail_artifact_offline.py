@@ -31,13 +31,7 @@ from scripts.reporting import TRACKER_V2_HEADERS
 
 TEST_RECIPIENT = "approved-recipient@example.com"
 TEST_SENDER = "sender@example.com"
-REPO_ROOT = Path(__file__).resolve().parents[1]
-D1_PATH = (
-    REPO_ROOT
-    / "reports"
-    / "JobQuest_Control_Discovery_Page2_20261221t123000z_D1_fixed.xlsx"
-)
-D1_RUN_ID = "jq-e2e-20261221t123000z"
+D1_RUN_ID = "run-unverified-fixture"
 
 
 @pytest.fixture(autouse=True)
@@ -479,10 +473,12 @@ def test_outside_root_and_non_regular_artifacts_are_denied(tmp_path: Path) -> No
 
 def test_d1_remains_ineligible_for_unverified_recommended_row(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(artifact_module, "DEFAULT_REPORTS_ROOT", REPO_ROOT / "reports")
-    assert D1_PATH.is_file()
+    artifact_path = _write_artifact(
+        tmp_path / "d1-unverified.xlsx",
+        [_row(verification="unverified")],
+        run_id=D1_RUN_ID,
+    )
     state_path = tmp_path / "gmail-state.json"
     _enabled_state(state_path)
     sender = _RecordingSender()
@@ -490,8 +486,8 @@ def test_d1_remains_ineligible_for_unverified_recommended_row(
     result, _ = _send(
         state_path=state_path,
         artifact={
-            "path": str(D1_PATH),
-            "sha256": _sha256(D1_PATH),
+            "path": artifact_path.name,
+            "sha256": _sha256(artifact_path),
             "run_id": D1_RUN_ID,
         },
         sender=sender,

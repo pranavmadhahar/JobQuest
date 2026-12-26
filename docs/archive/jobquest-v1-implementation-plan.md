@@ -926,8 +926,8 @@ Do not combine unrelated phases. The live pilot remains separate and authorized.
 - `.agents/skills/jobquest/references/*.md`: extend affected files with new L1/L2/final/preliminary-final behavior, exact taxonomies, flexibility/evidence mapping, URL statuses, attribution, reference-version/reevaluation rules, and reporting/checklist changes. Preserve existing requirements/examples unless demonstrably obsolete/contradictory. Clarify the V1 Not Suitable basis so the broad “fundamental mismatch” wording does not enable the deferred route.
 - `config/local/preferences.yaml` and `config/examples/preferences.example.yaml`: add optional database/location/screening/evaluation/research/verification/reporting/Gmail/LLM/reference blocks; preserve existing keys/precedence. Local changes require approval/backup; examples are templates.
 - `config/examples/candidate.example.yaml` and `config/examples/sheets.example.json`: extend only as needed for new optional fields; preserve existing contracts.
-- Offline tests (actual names in `tests/`; `scripts/test_persistent_spreadsheet.py` if present): add/update coverage for v2 additive headers, checklist, counts from PostgreSQL, separate validation, 30-row preservation/backfill, preliminary/final distinction. Preserve existing append/update/URL/ambiguous/dry-run/run-history tests.
-- Documentation: `docs/cli-contract.md` (additive operations, preserve v1), `docs/source-adapter-contracts.md` (raw listing vs opportunity/normalization/incremental persistence if needed), and affected references. Do not rewrite unaffected sections.
+- Offline tests (actual names in `tests/`; including `tests/test_persistent_spreadsheet.py`): add/update coverage for v2 additive headers, checklist, counts from PostgreSQL, separate validation, 30-row preservation/backfill, preliminary/final distinction. Preserve existing append/update/URL/ambiguous/dry-run/run-history tests.
+- Documentation: `docs/developer/cli-contract.md` (additive operations, preserve v1), `docs/developer/source-adapter-contracts.md` (raw listing vs opportunity/normalization/incremental persistence if needed), and affected references. Do not rewrite unaffected sections.
 
 **Remain untouched unless a demonstrated dependency requires change**
 
@@ -1072,7 +1072,7 @@ The five outstanding design questions were answered as follows. These records ar
 
 These decisions resolve the five outstanding design questions. They do not authorize implementation, database creation/migrations, historical ingestion, provider/LLM calls, Sheets changes, Gmail configuration/sending, or live operations.
 
-**Design freeze sign-off — 2026-12-10:** The user formally approved the current revision of `docs/jobquest-v1-implementation-plan.md` and granted **DESIGN FREEZE** for JobQuest V1. The approved plan, the five recorded design approvals, and the five resolved decisions are the frozen V1 design baseline. This is design approval only and does not authorize implementation, database creation/migrations, historical ingestion, provider/LLM calls, Sheets changes, Gmail configuration/sending, or live operations. Any material change after this freeze must be raised for approval first.
+**Design freeze sign-off — 2026-12-10:** The user formally approved the current revision of `docs/archive/jobquest-v1-implementation-plan.md` and granted **DESIGN FREEZE** for JobQuest V1. The approved plan, the five recorded design approvals, and the five resolved decisions are the frozen V1 design baseline. This is design approval only and does not authorize implementation, database creation/migrations, historical ingestion, provider/LLM calls, Sheets changes, Gmail configuration/sending, or live operations. Any material change after this freeze must be raised for approval first.
 
 ### 15.2 Resolved design questions and remaining status
 

@@ -1,13 +1,13 @@
 # Complete-Assessment Invariant, Completion Semantics, and the Historical 1,108 Procedure
 
-Status: current documentation for the implemented JobQuest assessment workflow (Commits 1–5), written for Commit 6 review. This document changes no production code, migrations, schemas, or runtime behaviour.
+Status: current documentation for the implemented JobQuest assessment workflow, including the Commit 7 D1/D2 closure and the historical 30 + 1,108 procedure. It describes implemented and offline-tested behaviour and changes no production code, migrations, schemas, or runtime behaviour. Commit 5 and Commit 6 material is historical and is retained for traceability.
 
 Authoritative sources, in order:
 
 1. Implementation: `scripts/assessment_workflow.py`, `scripts/assessment_repository.py`, `scripts/screening.py`, `scripts/evaluation.py`, `scripts/pipeline.py`, `scripts/jobquest_db.py`, `scripts/migrate.py`, `scripts/jobquest_cli.py`, `plugins/hermes/tools.py`, `plugins/hermes/schemas.py`, and the migrations under `migrations/`.
 2. Tests: `tests/test_commit5_*.py`, `tests/test_completion_authority_offline.py`, `tests/test_assessment_postgres_integration.py`, `tests/test_assessment_work_items_postgres_integration.py`, and `tests/test_jobquest_postgres_integration.py`.
-3. Commit 5 records: `docs/commit5_defect_report.md` and `docs/commit5_traceability_matrix.md`.
-4. Design/history: `docs/jobquest-v1-implementation-plan.md` (historical design; its `1,138` legacy count is a design reference, not verified data) and the historical status matrix (a superseded snapshot retained locally, not part of this publication).
+3. Commit 5 records: `docs/archive/commit5_defect_report.md` and `docs/archive/commit5_traceability_matrix.md`.
+4. Design/history: `docs/archive/jobquest-v1-implementation-plan.md` (historical design; its `1,138` legacy count is a design reference, not verified data) and the historical status matrix (a superseded snapshot retained locally, not part of this publication).
 
 Where this guide and code disagree, code wins; the guide should be corrected. This guide describes only behaviour that is implemented and tested. It does not describe planned work, proposed corrections, or historical ingestion as completed.
 
@@ -78,6 +78,8 @@ Commit7 covers the outcome/provenance matrix: missing company with a URL/title a
 The completed four-opportunity run `jq-step2-20261224t131500z` has zero rows in `assessment_scope_revisions`. That is the current implementation's expected behavior for an original single scope: the table is an append-only continuation revision log written by `apply_scope_revision` for continuation scopes; the original prepared scope is stored in `run_reconciliations.metrics` (`scope_id`, raw/context fingerprints, unresolved/remaining counts) and the completion ledger. No completed assessment record was modified or recreated. If the roadmap requires a revision row for every original scope, that is a separate persistence enhancement; it is not applied to this completed run.
 
 ### 1.7 Closure work package 1 status
+
+The table below records the 2026-12-26 assessment-closure verification snapshot. Its database/run/tool evidence is historical and does not state current local or production database readiness; the repository schema later advanced to `0010` for Resume Intelligence result persistence.
 
 | Point | Status | Evidence |
 |---|---|---|
@@ -225,17 +227,17 @@ The completion ledger's schema constraints and the finalize gate both require ze
 
 ### 4.6 Database and migration prerequisites
 
-PostgreSQL is the operational persistence layer. The repository schema head is migration `0009`; migration `0008` added the append-only completion ledger and `0009` added append-only assessment scope revision/history and active-head tables. The assessment work-item/result tables are added by `0005`, L2 DEFER evidence/L1 review columns by `0006`, and provenance/scope/identity reconciliation columns by `0007`. A completed original single-scope run may have no `assessment_scope_revisions` rows: the original scope is retained in reconciliation metrics and the completion ledger; the revision tables record continuation scope revisions.
+PostgreSQL is the operational persistence layer. The current repository schema head is migration `0010`; migration `0008` added the append-only completion ledger, `0009` added append-only assessment scope revision/history and active-head tables, and `0010` added append-only Resume Intelligence result persistence/readback. The assessment work-item/result tables are added by `0005`, L2 DEFER evidence/L1 review columns by `0006`, and provenance/scope/identity reconciliation columns by `0007`. A completed original single-scope run may have no `assessment_scope_revisions` rows: the original scope is retained in reconciliation metrics and the completion ledger; the revision tables record continuation scope revisions.
 
 Operational prerequisites:
 
-- A disposable PostgreSQL instance with migrations `0001`–`0009` applied and `migrate --check` reporting current schema/checksums.
+- A disposable PostgreSQL instance with migrations `0001`–`0010` applied and `migrate --check` reporting current schema/checksums.
 - A least-privilege application role with the required DML/sequence/trigger privileges for the assessment tables, but no superuser/bypass-RLS. The repository does not require an administrator connection.
 - A run checkpoint repository that can persist/read the prepared run checkpoint and finalization marker.
 - A run reconciliation/protection/completion ledger repository backed by PostgreSQL for operational use; JSON repositories are explicit offline/test mode, not the operational default.
 - A stable `JOBQUEST_DATA_DIR`/data directory for JSON offline mode, and explicit persistence selection. Do not mix JSON and PostgreSQL for the same run.
 - Backups before migrations or recovery; test restores into a disposable database; follow the approved recovery plan. Migration processes do not take the pipeline advisory lock; the runner takes one when it owns the connection. Never run two migration processes concurrently. Each migration runs in one transaction; a failed migration rolls back SQL and its `schema_migrations` record. `--check` verifies versions/checksums and reports missing/changed/extra versions; `--dry-run` only prints pending work.
-- The production snapshot recorded in the status document is at `0004`. The repository head is `0009`. Applying `0005`–`0009` is a production migration requiring separate approval, backup, and verification. This guide does not apply migrations or assume production is current.
+- The production snapshot recorded in the historical status material is at `0004`. The current repository head is `0010`. Applying `0005`–`0010` is a production migration requiring separate approval, backup, and verification. This guide does not apply migrations or assume production is current.
 
 ---
 
@@ -376,7 +378,7 @@ Apply only after backup/approval:
 uv run --locked python -m scripts.migrate
 ```
 
-The repository head is `0009`; `0005`–`0009` add assessment work items/results, L2 DEFER evidence/L1 review, scope/provenance/identity reconciliation, the completion ledger, and append-only scope revision/history tables. `0002`–`0009` have no down files; `0001` has a destructive down file that drops schema objects and is not routine. `--downgrade` requires a matching `<version>_down.sql`, is destructive, and is unavailable for versions without one. Prefer forward fixes/approved restores. The production snapshot recorded in the status document is at `0004`; applying `0005`–`0009` requires separate approval, backup, and verification.
+The current repository head is `0010`; migrations `0005`–`0010` add assessment work items/results, L2 DEFER evidence/L1 review, scope/provenance/identity reconciliation, the completion ledger, append-only scope revision/history tables, and Resume Intelligence result persistence/readback. Migrations `0002`–`0010` have no down files; `0001` has a destructive down file that drops schema objects and is not routine. `--downgrade` requires a matching `<version>_down.sql`, is destructive, and is unavailable for versions without one. Prefer forward fixes/approved restores. The production snapshot recorded in the historical status material is at `0004`; applying `0005`–`0010` requires separate approval, backup, and verification.
 
 Connectivity/schema check example (read-only; uses the application role and pgpass):
 
@@ -394,7 +396,7 @@ finally:
 PY
 ```
 
-Expected when the database is current: `schema_version: "0009"`, `schema_migrations: true`, and a healthy `ok: true` result. If it reports an older version, apply the approved migrations before treating the installation as operational. The check does not exercise repository/ledger writes or a full pipeline.
+Expected when the database is current: `schema_version: "0010"`, `schema_migrations: true`, and a healthy `ok: true` result. If it reports an older version, apply the approved migrations before treating the installation as operational. The check does not exercise repository/ledger writes or a full pipeline.
 
 ---
 
@@ -417,7 +419,7 @@ The full workflow completion is a higher-level construct: it requires the assess
 
 ### 7.2 PostgreSQL as the operational persistence layer
 
-PostgreSQL is authoritative for operational persistence. The runtime uses `PostgresOpportunityRepository`, `PostgresRunCheckpointRepository`, and `PostgresLLMCallLedger` with one owned connection; missing database configuration fails closed. JSON/in-memory repositories and `JsonLLMCallLedger` are explicit offline/test mode under `JOBQUEST_PERSISTENCE=json` and a stable `JOBQUEST_DATA_DIR`; they are not the operational default. The assessment repository persists work items, canonical results (with supersession/current flags), protections, reconciliations, and the append-only completion ledger. The ledger/checkpoint/protection/reconciliation rows are read back after finalization. The disposable database used for this package is schema `0009`; migration `0009` adds scope revision history/head tables. An original single-scope run may have zero rows there; its original scope/fingerprints are recorded in reconciliation metrics and the ledger. The production snapshot is recorded at `0004`; applying `0005`–`0009` is a separate production migration.
+PostgreSQL is authoritative for operational persistence. The runtime uses `PostgresOpportunityRepository`, `PostgresRunCheckpointRepository`, and `PostgresLLMCallLedger` with one owned connection; missing database configuration fails closed. JSON/in-memory repositories and `JsonLLMCallLedger` are explicit offline/test mode under `JOBQUEST_PERSISTENCE=json` and a stable `JOBQUEST_DATA_DIR`; they are not the operational default. The assessment repository persists work items, canonical results (with supersession/current flags), protections, reconciliations, and the append-only completion ledger. The ledger/checkpoint/protection/reconciliation rows are read back after finalization. Historical assessment-package verification used a disposable database at schema `0009`; current repository head is `0010`, with migration `0010` adding Resume Intelligence result persistence/readback. An original single-scope assessment run may have zero `assessment_scope_revisions` rows; its original scope/fingerprints are recorded in reconciliation metrics and the ledger. The production snapshot is historical `0004`; applying `0005`–`0010` is a separate production migration.
 
 ### 7.3 Google Sheets base Tracker 22 / Run History 20 compatibility
 
@@ -460,10 +462,10 @@ D1 and D2 are resolved. Do not present the original xfail reproductions as curre
 
 - The 30 + 1,108 procedure is synthetic; the plan's `1,138` legacy count is a design reference, not verified historical data; the 30 Tracker rows are a separate reporting population. No historical ingestion/rediscovery was performed.
 - Full-scope live pipeline/recovery, live LLM/provider/URL/research behavior, live Sheets writes/read-back, live Gmail sending/caps/reconciliation, and live uncertain external operations remain unverified. The bounded C8 live workflow is separate historical evidence.
-- Production migrations are recorded at `0004`; the repository head is `0009`. Applying `0005`–`0009` is a separate production migration requiring approval/backup/verification. The connectivity check must be rerun after any migration.
+- Production migrations are recorded at historical `0004`; the current repository head is `0010`. Applying `0005`–`0010` is a separate production migration requiring approval/backup/verification. The connectivity check must be rerun after any migration.
 - The active Hermes gateway's loaded-tool state is stale/unverified in the prior evidence; the plugin registers 12 tools and doctor reports 12/0 hooks with `JOBQUEST_PLUGIN_ROOT` and a documented private-core import warning, but a clean/restarted gateway must be revalidated.
 - The full 1,108 opt-in test has not been run; default validation includes preparation/protection and the 30 + 5 workflow. A green default suite does not prove full 1,108 submission or historical ingestion.
-- The status document is a historical snapshot and still records older counts (`852/13`, 7 tools, `0004`); the runner's 2026-12-18 installation evidence also showed seven tools before the later assessment tools. These are superseded by the current closure (`1099 passed, 28 skipped` in both offline configurations; 12 tools; `0009` head; D1/D2 resolved with commit7 tests). Treat the new guide and the final validation output as current; historical rows remain labeled as such.
+- The status document is a historical snapshot and records older counts (`852/13`), tool registrations (7), and schema `0004`. The separate 2026-12-26 closure snapshot recorded `1099 passed, 28 skipped`, 12 tools, and repository schema head `0009`; these figures describe that historical validation point, not the current tree. Migration `0010` later added Resume Intelligence result persistence. The current cleanup validation on this tree ran the full offline suite with database DSNs and live provider credentials unset: `1166 passed, 36 skipped` in 297.70 seconds; this is not live verification. The 2026-12-18 runner installation evidence of 7 tools is also historical. D1/D2 were resolved and the former xfails were removed.
 
 ---
 
@@ -478,18 +480,18 @@ D1 and D2 are resolved. Do not present the original xfail reproductions as curre
 | 5. Historical 30 + 1,108: matching/protection, no reassessment/rediscovery, dedup views | §5.1–§5.5 | `tests/test_commit5_invariant_offline.py` (30+1,108 preparation, 30+5 workflow, opt-in full), `tests/test_commit5_dedup_provenance_offline.py`, `scripts/assessment_workflow.py::protect_historical_assessments` | Preparation/protection and 30+5 tested; full 1,108 opt-in not executed; synthetic, not verified historical export. |
 | 6. Operational execution/recovery: prepare/submit/finalize/status; batching/checkpoint/resume; partial/failed/completed; DB/migrations | §6.1–§6.4 | `scripts/jobquest_cli.py`, `plugins/hermes/tools.py`, `scripts/migrate.py`, `scripts/jobquest_db.py`, `tests/test_commit5_plugin_cli_reporting_offline.py`, `tests/test_commit5_failure_recovery_offline.py` | Implemented/tested offline; CLI/plugin smoke; DB/migration checks; live production migration not performed here. |
 | 7. Independent dimensions; PostgreSQL; Sheets 22/20 + v2 32/24; Gmail safeguards/boundaries | §7.1–§7.5 | `scripts/assessment_workflow.py` dimensions, `scripts/reporting.py`, `scripts/jobquest_sheets.py`, `scripts/gmail*.py`, `tests/test_commit5_authority_dimensions_offline.py`, `tests/test_commit5_plugin_cli_reporting_offline.py` | Implemented/tested offline/base schemas; live Gmail/Sheets writes not verified here. |
-| 8. D1/D2 resolved by commit7; opt-in full 1,108 not executed | §1.4–§1.6, §5.5, §8 | `docs/commit5_defect_report.md`, `docs/commit5_traceability_matrix.md`, `tests/test_commit7_d1_d2_offline.py` | Resolved; opt-in test skipped by default and not executed. |
+| 8. D1/D2 resolved by commit7; opt-in full 1,108 not executed | §1.4–§1.6, §5.5, §8 | `docs/archive/commit5_defect_report.md`, `docs/archive/commit5_traceability_matrix.md`, `tests/test_commit7_d1_d2_offline.py` | Resolved; opt-in test skipped by default and not executed. |
 
-Changed-file/purpose list and historical validation results are in `docs/commit6_traceability_matrix.md`. Commit 6 was documentation-only; the Commit 7 D1/D2 closure changes production and tests, remains uncommitted, and has not been staged, committed, or pushed.
+Changed-file/purpose list and historical validation results are in `docs/archive/commit6_traceability_matrix.md`. Commit 6 was documentation-only. The Commit 7 D1/D2 implementation is part of the original development history through `7cc7b98372e4f3d1c073d76ec569bda505375185`; the pre-publication statement that it remained uncommitted is historical and no longer describes this published tree.
 
 ---
 
 ## 10. References and practical checks
 
 - Implementation: `scripts/assessment_workflow.py`, `scripts/assessment_repository.py`, `scripts/screening.py`, `scripts/evaluation.py`, `scripts/pipeline.py`, `scripts/jobquest_cli.py`, `scripts/jobquest_db.py`, `scripts/migrate.py`, `plugins/hermes/tools.py`, `plugins/hermes/schemas.py`.
-- Migrations: `migrations/0005_complete_assessment_work_items_and_results.sql`, `0006_l2_defer_evidence_and_l1_review.sql`, `0007_assessment_reconciliation_scope.sql`, `0008_run_completion_ledger.sql`.
-- Commit 5: `docs/commit5_defect_report.md`, `docs/commit5_traceability_matrix.md`.
-- Status: current closure reference at `reports/JobQuest_Final_20_Point_Closure_Reference_20261226.md`; the historical status matrix is a superseded snapshot retained locally, not part of this publication. Plan: `docs/jobquest-v1-implementation-plan.md` (historical design reference).
+- Migrations: `migrations/0005_complete_assessment_work_items_and_results.sql`, `0006_l2_defer_evidence_and_l1_review.sql`, `0007_assessment_reconciliation_scope.sql`, `0008_run_completion_ledger.sql`, `0009_assessment_scope_revisions.sql`, and `0010_resume_intelligence_results.sql`.
+- Commit 5: `docs/archive/commit5_defect_report.md`, `docs/archive/commit5_traceability_matrix.md`.
+- Status: current closure reference at `reports/JobQuest_Final_20_Point_Closure_Reference_20261226.md`; the historical status matrix is a superseded snapshot retained locally, not part of this publication. Plan: `docs/archive/jobquest-v1-implementation-plan.md` (historical design reference).
 - Skill: `.agents/skills/jobquest/SKILL.md` and `.agents/skills/jobquest/references/reporting.md` for Sheets/Gmail/reporting procedures.
 
 Practical checks (documentation-only; do not run opt-in full 1,108 without authorization):

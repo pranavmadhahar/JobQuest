@@ -21,10 +21,10 @@ from typing import Any
 import pytest
 
 
-SCRIPTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
-import jobquest_sheets as js  # noqa: E402
+from scripts import jobquest_sheets as js  # noqa: E402
 
 
 # ---------------------------------------------------------------------------

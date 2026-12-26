@@ -88,6 +88,7 @@ Follow this general workflow when conducting a career discovery session.
 - Load and validate candidate configuration.
 - Load and validate preferences.
 - Use the structured candidate profile plus actual resume content loaded through the shared `resume_access` capability for normal JobQuest evaluation. The pipeline performs one shared load per run and passes an explicit `UNAVAILABLE` status when access fails; it never treats profile fields as resume evidence. For Resume Intelligence, require actual resume content and fail closed; `--profile-only` no longer exists.
+- Full operational readiness for the intended core workflow requires successful access to the actual resume. Certain isolated discovery operations can technically continue with an explicit `UNAVAILABLE` resume status; this is a degraded fallback, not normal full readiness. Candidate YAML supplements the resume and never replaces it.
 - Consider supplementary candidate information.
 - Identify missing or contradictory information.
 
@@ -112,7 +113,7 @@ Use the adaptive discovery planner and source adapters rather than constructing 
 **Task execution:**
 
 - Dispatch each planned task through its corresponding source adapter.
-- Follow the common interface and result contracts in `docs/source-adapter-contracts.md`.
+- Follow the common interface and result contracts in `docs/developer/source-adapter-contracts.md`.
 - Respect source-specific query batching, location batching, pagination, quotas, access restrictions and resource limits.
 - Do not execute an Actor or initiate paid usage without the required authorisation.
 - Do not assume a source adapter exists merely because its contract is documented. If an enabled source has no implemented and configured adapter, report it as unavailable and preserve the resulting coverage gap.
@@ -302,7 +303,7 @@ Use these documents as the authoritative detailed procedures for their respectiv
 - `references/resume-intelligence.md` — Resume analysis as one capability with internal depth, optional deeper research, and focused research brief handling.
 - `references/reporting.md` — Google Sheets, Gmail and reporting rules.
 - `references/safety-and-approvals.md` — Privacy, permissions and approval requirements.
-- `docs/source-adapter-contracts.md` — Common source adapter interfaces, task/result contracts, capabilities, errors and execution safeguards.
+- `docs/developer/source-adapter-contracts.md` — Common source adapter interfaces, task/result contracts, capabilities, errors and execution safeguards.
 - `scripts/adaptive_search_planner.py` — Authoritative adaptive search planning implementation.
 - `config/examples/search-planner.json` — Reference/schema material only, not an active source. Active role families, terms, locations and policy come from `config/local/preferences.yaml` through `scripts/planner_config_adapter.py`; source capabilities/limits come from the wired adapters.
 - `scripts/planner_config_adapter.py` — Translates local preferences into planner configuration and builds wired source capabilities/limits.
@@ -396,7 +397,7 @@ Never silently purchase additional capacity, enable paid proxies or upgrade a se
 
 ### 11.5 Implementation boundaries
 
-The source adapter contract is defined in `docs/source-adapter-contracts.md`.
+The source adapter contract is defined in `docs/developer/source-adapter-contracts.md`.
 
 A documented interface is not evidence that an adapter has been implemented, tested or authorised for execution.
 

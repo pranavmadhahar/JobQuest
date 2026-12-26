@@ -621,17 +621,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--source",
         type=Path,
-        default=Path(
-            "reports/JobQuest_Control_Discovery_Page2_20261221t123000z.xlsx"
-        ),
+        required=True,
         help="Original page-2 workbook (read-only).",
     )
     parser.add_argument(
         "--destination",
         type=Path,
-        default=Path(
-            "reports/JobQuest_Control_Discovery_Page2_20261221t123000z_D1_fixed.xlsx"
-        ),
+        required=True,
         help="New corrected workbook path.",
     )
     parser.add_argument(

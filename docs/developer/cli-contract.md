@@ -35,6 +35,31 @@ The current contract version is `1`.
 
 ## Supported operations
 
+The CLI exposes exactly these 16 operations. Every request uses the envelope in "Request envelope"; every response uses the success/error envelopes below. Operation-specific payload fields are listed here and, where applicable, in the detailed sections that follow.
+
+### Operation index
+
+| Operation | Required payload | Purpose / behavior | Writes? |
+|---|---|---|---|
+| `planner.initial` | `config` optional (defaults to the active planner config), `execution_state` optional (defaults to empty tasks) | Create the initial adaptive search plan. | No |
+| `planner.expand` | `config` optional, `observations` optional list, `execution_state` optional | Create an adaptive expansion plan from observations and saved task state. | No |
+| `discovery.execute` | one of `plan` or `execution_state`; optional `allow_apify_execution` (default false), `allow_apify_collection` (default true) | Execute planned searches, collect eligible Apify runs, and resume saved tasks. | External provider calls; Apify quota accounting may persist locally; caller must retain returned execution state |
+| `assessment.prepare` | `run_id`, non-empty `raw_listings`, `candidate`, `preferences`, `manifest`; optional `scope_id`, `candidate_id`, `policy_id`, `l1_rules`, `research`, `verification_attempts`, `optional_verification_opportunities` | Persist the complete raw/opportunity/L1 state and return deterministic work items/scope. | Yes (preparation) |
+| `assessment.submit` | Same required full context as prepare (`run_id`, non-empty original `raw_listings`, `candidate`, `preferences`, `manifest`) plus non-empty `submissions`; the same optional prepare context is accepted | Validate/persist Hermes-generated assessments; each submission includes `opportunity_id`, `l2`, optional `preliminary`/`final`, and `correction_attempt` (0 or 1) | Yes (submission/work items) |
+| `assessment.submit_continuation` | `run_id`, `expected_scope_id`, `expected_context_fingerprint`, exactly five unique `expected_raw_listing_ids`, exactly five unique `expected_opportunity_ids`, exactly five-entry `expected_l1_ids` mapping, `candidate`, `preferences`, `manifest`, non-empty `submissions` covering exactly those five opportunities | Submit L2 assessments against an approved five-opportunity continuation revision; validates continuation provenance. | Yes (submission/work items) |
+| `assessment.status` | `run_id`; optional `scope_id` | Read-only durable scope/work-item/canonical-result status. | No |
+| `assessment.finalize` | `run_id`; optional `scope_id`, `run_summary`, `dimensions` | Run the deterministic completion gate and, only on success, write the completion ledger/checkpoint. | Yes only on success |
+| `assessment.reporting_sync` | `run_id` only | Upsert Tracker rows and append Run History only after PostgreSQL finalization and COMPLETE reconciliation; does not change assessment outcomes. | Yes (Sheets) after finalization |
+| `assessment.protect` | `run_id`, non-empty `assessments` with `opportunity_id`, `assessment_id`, `reason` | Explicitly protect valid pre-scope terminal assessments. | Yes (protection rows/reconciliation) |
+| `career_decision_support.report` | `run_id`; optional `opportunity_ids`, `write_report` (default false), `report_path` | Build a read-only Career Decision Support report from persisted evidence. | No; optional Markdown file when `write_report` is true |
+| `employer_intelligence.persist` | `run_id`, non-empty `research` list or mapping of opportunity ID to record | Persist validated Employer Intelligence records for an existing Completed/Partial run whose L2 work items are ASSESSED and have current L2/decision rows. | Yes (employer/research tables) |
+| `resume.prepare` | `run_id`, `candidate`, `preferences`; optional `execution_id`, `level` (1 or 2, default 1), `data_dir`, `supersedes_execution`, `resume_text`, `resume_path`, `resume_reference`, `resume_evidence`, `opportunities`/`opportunities_json`, `target_roles`, `adjacent_specialisations`, `research_brief`, `postgres` | Build/persist Resume Intelligence context; requires extractable actual resume evidence; Level 2 requires a validated research brief and Level 1 cannot include one; refuses to overwrite an existing execution unless a new execution ID has explicit supersession provenance. | Yes (context/state, not the resume/profile) |
+| `resume.submit` | `run_id`, `completion`; optional `execution_id`, `correction_attempt` (0 or 1), `data_dir` | Validate/persist a Hermes-generated Resume Intelligence result with the one-correction bound and idempotency. | Yes (persisted result/ledger) |
+| `resume.readback` | `run_id`, `execution_id`; requires `JOBQUEST_DATABASE_URL` | Read and verify one persisted Resume Intelligence result from PostgreSQL; returns hashes, persistence, result and analysis; no credentials. | No (read-only) |
+| `database.health` | empty object only | Read-only PostgreSQL identity/schema health; requires `JOBQUEST_DATABASE_URL` and an absolute existing `PGPASSFILE`, PostgreSQL persistence, a database name, and a DSN without password/passfile/service/servicefile options; returns whitelisted identity/schema/health data with no credentials. | No (read-only) |
+
+The detailed sections that follow cover planner, discovery, and Career Decision Support payloads in full. Assessment, Resume Intelligence, Employer Intelligence, and database-health operation specifics are summarized above and are enforced by the corresponding handlers.
+
 ### 1. planner.initial
 
 Creates the initial search plan.
@@ -278,6 +303,10 @@ The result contains `ok`, `run_id`, `count`, `report` (structured evidence and r
 | `UNSUPPORTED_OPERATION` | Operation is not implemented |
 | `INPUT_ERROR` | CLI input could not be read |
 | `INTERNAL_ERROR` | Unexpected internal failure |
+
+### Workflow-level responses and errors
+
+Envelope and validation errors use the standard error object above. Workflow handlers return `{ok, result}`; when a handler returns `ok: false`, the top-level response still has `ok: false` and the handler's details remain under `result` (often as `result.error`), not necessarily a top-level `error` object. The CLI exit code is `2` for an unsuccessful workflow result. Operation-specific codes such as `INVALID_SCOPE`, `SUBMISSION_OUTSIDE_SCOPE`, `RESUME_RESULT_NOT_FOUND`, `CONFLICTING_RESUME_INTELLIGENCE_RESULT`, `DATABASE_UNAVAILABLE`, and `PERSISTENCE_UNAVAILABLE` may appear in `result.error`. Do not assume every workflow failure is unwrapped into the top-level `error` object.
 
 ## Process exit codes
 

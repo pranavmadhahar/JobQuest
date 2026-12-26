@@ -2,7 +2,7 @@
 
 - Report date: 2026-12-26 (IST, UTC+05:30)
 - Project: local JobQuest checkout (repository location intentionally not published)
-- Rules reference: `docs/JobQuest_Development_and_Completion_Rules.md`
+- Rules reference: `docs/developer/JobQuest_Development_and_Completion_Rules.md`
 - Original roadmap source: a superseded pre-2026-12-26 closure report (retained locally, not part of this publication), section “Original 20-point roadmap — exact order retained”
 - Final live run: `JQ-FINAL-20261225T193026Z`
 - Scope: consolidated, factual closure reference for local, on-demand, single-candidate use.

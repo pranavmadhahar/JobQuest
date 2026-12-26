@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font
 
-from scripts.page2_gap_mapping_fix import (
+from scripts.maintenance.page2_gap_mapping_fix import (
+    _build_parser,
     build_corrected_workbook,
     trace_workbook,
 )
@@ -54,6 +56,26 @@ def _make_source(path: Path) -> None:
     summary.column_dimensions["A"].width = 30
     summary.column_dimensions["B"].width = 60
     workbook.save(path)
+
+
+def test_cli_requires_explicit_input_and_output_paths() -> None:
+    with pytest.raises(SystemExit) as error:
+        _build_parser().parse_args(["--audit", "audit.json"])
+
+    assert error.value.code == 2
+
+    args = _build_parser().parse_args(
+        [
+            "--source",
+            "source.xlsx",
+            "--destination",
+            "corrected.xlsx",
+            "--audit",
+            "audit.json",
+        ]
+    )
+    assert args.source == Path("source.xlsx")
+    assert args.destination == Path("corrected.xlsx")
 
 
 def test_corrects_all_rows_and_preserves_everything_else(tmp_path: Path) -> None:
