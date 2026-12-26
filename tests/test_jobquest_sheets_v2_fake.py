@@ -572,3 +572,160 @@ def test_cmd_sync_v2_run_history_uses_run_record_counts(
     assert len(row) == 24
     assert json.loads(row[22]) == counts["screening"]
     assert json.loads(row[23]) == counts["recommendations"]
+
+
+def test_cmd_sync_does_not_append_duplicate_run_history(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    """A repeated sync must update the tracker and leave one Run History row."""
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(
+        json.dumps(
+            [
+                {
+                    "job_id": "opp-2",
+                    "job_url": "https://example.com/new",
+                    "job_title": "New Job",
+                    "company": "New Co",
+                    "location": "Remote",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    run_record = {
+        "run_id": "run-1",
+        "run_status": "Completed",
+        "workflow_complete": True,
+        "counts": {
+            "screening": {
+                "total": 1,
+                "retain": 1,
+                "exclude": 0,
+                "defer": 0,
+                "not_evaluated": 0,
+            },
+            "recommendations": {
+                "total": 1,
+                "recommended": 1,
+                "further_review": 0,
+                "not_recommended": 0,
+                "not_established": 0,
+            },
+        },
+    }
+    run_record_path = tmp_path / "run.json"
+    run_record_path.write_text(json.dumps(run_record), encoding="utf-8")
+
+    service = _fake_service()
+    monkeypatch.setattr(
+        sheets_module,
+        "load_config",
+        lambda *args: ("spreadsheet-id", "Tracker", "Run History"),
+    )
+    monkeypatch.setattr(sheets_module, "get_service", lambda: service)
+
+    args = argparse.Namespace(
+        config="unused",
+        spreadsheet_id=None,
+        tracker_sheet=None,
+        run_history_sheet=None,
+        opportunities=str(opportunities_path),
+        run_record=str(run_record_path),
+        dry_run=False,
+        allow_spreadsheet_override=True,
+    )
+
+    assert cmd_sync(args) == 0
+    assert len(service.sheets["Run History"]) == 2
+    capsys.readouterr()
+
+    assert cmd_sync(args) == 0
+    assert len(service.sheets["Run History"]) == 2
+    assert len(service.sheets["Tracker"]) == 2
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["run_history_status"] == "already_present"
+    assert output["run_record"]["run_id"] == "run-1"
+
+
+def test_cmd_sync_recovers_uncertain_history_append_without_duplicate(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(
+        json.dumps(
+            [
+                {
+                    "job_id": "opp-recover",
+                    "job_url": "https://example.com/recover",
+                    "job_title": "Recovery Job",
+                    "company": "Recovery Co",
+                    "location": "Remote",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    run_record_path = tmp_path / "run.json"
+    run_record_path.write_text(
+        json.dumps(
+            {
+                "run_id": "run-recover",
+                "run_status": "Completed",
+                "workflow_complete": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    service = _fake_service()
+    monkeypatch.setattr(
+        sheets_module,
+        "load_config",
+        lambda *args: ("spreadsheet-id", "Tracker", "Run History"),
+    )
+    monkeypatch.setattr(sheets_module, "get_service", lambda: service)
+    append_values = sheets_module.append_values
+    fail_after_history_write = True
+
+    def append_then_raise(service_arg, spreadsheet_id, sheet, cell_range, values):
+        nonlocal fail_after_history_write
+        updates = append_values(
+            service_arg,
+            spreadsheet_id,
+            sheet,
+            cell_range,
+            values,
+        )
+        if sheet == "Run History" and fail_after_history_write:
+            fail_after_history_write = False
+            raise TimeoutError("simulated lost append response")
+        return updates
+
+    monkeypatch.setattr(sheets_module, "append_values", append_then_raise)
+    args = argparse.Namespace(
+        config="unused",
+        spreadsheet_id=None,
+        tracker_sheet=None,
+        run_history_sheet=None,
+        opportunities=str(opportunities_path),
+        run_record=str(run_record_path),
+        dry_run=False,
+        allow_spreadsheet_override=True,
+    )
+
+    assert cmd_sync(args) == 1
+    assert len(service.sheets["Tracker"]) == 2
+    assert len(service.sheets["Run History"]) == 2
+    capsys.readouterr()
+
+    assert cmd_sync(args) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["run_history_status"] == "already_present"
+    assert output["run_record"]["run_id"] == "run-recover"
+    assert len(service.sheets["Tracker"]) == 2
+    assert len(service.sheets["Run History"]) == 2

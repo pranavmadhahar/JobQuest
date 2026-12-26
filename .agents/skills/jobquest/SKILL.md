@@ -32,6 +32,14 @@ Always:
 
 Do not fabricate candidate information, job listings, employer details, recruitment activity or suitability evidence.
 
+### Skill invocation and task boundary
+
+A `/jobquest` shortcut invokes this skill; it does not, by itself, request or authorize a JobQuest workflow. If the user invokes `/jobquest` without an explicit workflow or task, load and initialize this skill only, briefly state that JobQuest is ready, ask which workflow the user wants, then stop and wait for the next instruction. Do not infer a workflow from enabled preferences, previous runs, available tools, a default workflow, or the operational procedures below.
+
+During this activation-only turn, do not read candidate configuration, preferences, resumes, or tracker data; inspect run state; invoke JobQuest tools, scripts, providers, or integrations; or begin any workflow. This prohibition includes discovery or research, assessment or evaluation, PostgreSQL access or writes, Google Sheets access or synchronization, report or Excel generation, and Gmail activity. Loading this skill's instructions is the only initialization required before asking what the user wants.
+
+When the user's request already identifies a workflow and its task, proceed within that requested scope and the established safety, approval, idempotency, and resource controls. Do not ask again what workflow they want or request confirmation for every internal step. Pause only when an existing approval gate requires it or a material detail needed to act safely is missing or ambiguous. In particular, Gmail remains disabled by default and requires its existing explicit per-run authorization; configured status alone is not authorization. Follow the established Google Sheets approval and idempotency rules without adding per-step prompts.
+
 ## 3. Configuration
 
 Before performing JobQuest activities, load:
@@ -234,9 +242,9 @@ Google Sheets remains the primary opportunity tracker. Routine job-search runs m
 
 Treat candidate information as private.
 
-Use the configured Google Drive/Docs or local resume as the primary career document when it has been reviewed or exported; normal JobQuest evaluation uses the structured candidate profile as supplementary context. Do not automatically modify the original resume.
+Use the configured local resume (canonical) or opt-in Google Drive/Docs legacy resume as the primary career document when it has been reviewed or exported; the canonical local DOCX is `data/resume/current_resume.docx` (or another configured path) in a private 700/0600, gitignored `data/resume` directory. Normal JobQuest evaluation uses the structured candidate profile as supplementary context. Do not automatically modify the original resume.
 
-Resume improvements must be presented as proposals and require explicit approval before writing changes to the original Google Doc.
+Resume improvements must be presented as proposals and require explicit approval before writing changes to the original resume (Google Doc or local file).
 
 Never fabricate achievements, skills, credentials, employment history or professional experience.
 

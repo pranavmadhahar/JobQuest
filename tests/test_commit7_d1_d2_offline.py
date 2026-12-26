@@ -250,6 +250,10 @@ def test_d1_multiple_unresolved_identities_remain_visible_and_block_completion()
     remaining_ids = current["counts"]["remaining_assessment_opportunity_ids"]
     assert remaining_ids == sorted(provisional_ids)
     assert current["counts"]["remaining_assessments"] == len(remaining_ids)
+    assert current["required_submission_ids"] == [
+        f"identity_reconciliation:{opportunity_id}"
+        for opportunity_id in sorted(provisional_ids)
+    ]
 
     identity_items_after = _identity_items(current)
     assert len(identity_items_after) == 2
@@ -650,6 +654,84 @@ def test_d2_missing_company_inmemory_status_and_reconciliation_parity(
     assert current["counts"]["terminal_assessments"] == 1
     assert current["counts"]["remaining_assessments"] == 0
     result = dependencies.assessment_repository.current_assessment_result(
+        opportunity_id, "candidate", "policy"
+    )
+    assert result is not None
+    assert result.assessment_outcome == "INSUFFICIENT_INFORMATION"
+    assert "company name" in result.missing_information
+
+
+def test_d2_final_insufficient_preserves_missing_information(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dependencies = _inmemory_dependencies(tmp_path)
+
+    def build_dependencies(*args: Any, **kwargs: Any):
+        if kwargs.get("research") is not None:
+            dependencies.research = dict(kwargs["research"])
+        if kwargs.get("verification_attempts") is not None:
+            dependencies.verification_attempts = {
+                str(key): list(value)
+                for key, value in kwargs["verification_attempts"].items()
+            }
+        return None, dependencies
+
+    monkeypatch.setattr(workflow, "_build_dependencies", build_dependencies)
+    data = payload(
+        "commit7-final-insufficient",
+        [
+            raw(
+                "final-insufficient",
+                title="Insufficient Engineer",
+                company="",
+                description="Python FastAPI PostgreSQL",
+            )
+        ],
+    )
+    prepared = prepare(data)
+    assert prepared["ok"], prepared.get("error")
+    opportunity_id = prepared["scope"]["opportunity_ids"][0]
+
+    insufficient = {
+        "technical_alignment": "Insufficient Evidence",
+        "experience_eligibility": "Insufficient Evidence",
+        "overall_suitability": "Insufficient Evidence",
+        "recommendation": "Further Review",
+        "confidence": "Low",
+        "experience_flexibility": "Not Established",
+        "employer_attribution": "Job-board publisher",
+        "mandatory_barrier": False,
+        "barrier_evidence": {},
+        "barrier_confidence": "",
+        "reason_codes": ["incomplete_listing"],
+        "missing_information": ["company name", "mandatory requirements"],
+        "evidence": {
+            "basis": "synthetic_insufficient_final",
+            "limitations": ["company name", "mandatory requirements"],
+        },
+    }
+    prelim = dict(insufficient, stage="PRELIMINARY")
+    final = dict(insufficient, stage="FINAL")
+
+    submitted = submit(
+        data,
+        [
+            _submission(
+                opportunity_id,
+                l2=l2_retain(opportunity_id),
+                preliminary=prelim,
+                final=final,
+            )
+        ],
+        common(data, prepared["scope"]["opportunity_ids"]),
+    )
+    assert submitted["ok"], submitted.get("error")
+    assert submitted["status"] in {"ReadyToFinalize", "Completed"}, submitted.get("status")
+
+    assessment_repository = dependencies.assessment_repository
+    assert assessment_repository is not None
+    result = assessment_repository.current_assessment_result(
         opportunity_id, "candidate", "policy"
     )
     assert result is not None

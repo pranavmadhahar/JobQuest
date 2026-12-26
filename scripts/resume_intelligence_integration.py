@@ -6,11 +6,15 @@ Intelligence core:
 
 * candidate/preferences YAML files (the approved JobQuest profile format);
 * actual resume content loaded through the shared `resume_access` capability
-  from a configured Google Drive/Docs source via the existing Hermes Google
-  Workspace interface, or a local DOCX/text-based PDF/plain-text file; the
-  structured profile is supplementary context, never substitute evidence;
+  from a configured local DOCX/text-based PDF/plain-text file (local is
+  canonical) or an opt-in Google Drive/Docs legacy source via the existing
+  Hermes Google Workspace interface; the structured profile is supplementary
+  context, never substitute evidence;
 * evaluated opportunities, either from an explicit JSON file or from the
   current/final evaluations stored in an existing JobQuest run checkpoint.
+* current assessment results (including Employer Intelligence context) when
+  the run has not produced finalized checkpoint evaluations, for runs that
+  were completed with information-gated assessments.
 
 It does not run discovery, market research, the full pipeline, or any reporting
 workflow.  All reasoning and model execution are supplied by Hermes through a
@@ -307,6 +311,209 @@ def load_evaluated_opportunities(
     return tuple(by_id[evaluation["opportunity_id"]] for evaluation in selected)
 
 
+def _career_decision_support_module():
+    try:
+        from scripts import career_decision_support as module
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise ResumeIntelligenceError(
+            f"Career Decision Support support is unavailable: {exc}"
+        ) from exc
+    return module
+
+
+def _requirement_texts(value: Any) -> list[str]:
+    """Extract requirement text from strings or structured requirement records."""
+
+    if not isinstance(value, list):
+        return []
+    result: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            text = " ".join(item.split())
+            if text:
+                result.append(text)
+        elif isinstance(item, Mapping) and isinstance(item.get("requirement"), str):
+            text = " ".join(item["requirement"].split())
+            if text:
+                result.append(text)
+    return result
+
+
+def _opportunities_from_career_report(
+    report: Mapping[str, Any],
+) -> tuple[dict[str, Any], ...]:
+    """Map a Career Decision Support report to Resume Intelligence opportunities.
+
+    The CDS report is treated as evidence context, not as a new assessment or
+    suitability result.  Its assessment and Employer Intelligence blocks are
+    preserved alongside the job requirements so Resume Intelligence can reuse
+    them without rebuilding either capability.
+    """
+
+    items = report.get("opportunities")
+    if not isinstance(items, list) or not items:
+        raise ResumeIntelligenceError(
+            "Career Decision Support report has no opportunities"
+        )
+    result: list[dict[str, Any]] = []
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, Mapping):
+            raise ResumeIntelligenceError(
+                f"Career Decision Support report opportunities[{index - 1}] "
+                "must be an object"
+            )
+        opportunity = item.get("opportunity")
+        if not isinstance(opportunity, Mapping):
+            raise ResumeIntelligenceError(
+                f"Career Decision Support report opportunities[{index - 1}] "
+                "is missing its opportunity object"
+            )
+        record = dict(opportunity)
+        record.setdefault(
+            "opportunity_id", str(item.get("opportunity_id") or "")
+        )
+        assessment = item.get("assessment")
+        assessment_block = assessment if isinstance(assessment, Mapping) else {}
+        requirements = _requirement_texts(assessment_block.get("requirements"))
+        description = str(opportunity.get("description") or "").strip()
+        if not description:
+            description = " ".join(
+                str(
+                    assessment_block.get("job_description_snippet")
+                    or assessment_block.get("description")
+                    or ""
+                ).split()
+            )
+        if requirements:
+            record["requirements"] = requirements
+        if description:
+            record["description"] = description
+        record["assessment"] = {
+            "assessment_id": assessment_block.get("assessment_id"),
+            "assessment_status": assessment_block.get("assessment_status"),
+            "assessment_outcome": assessment_block.get("assessment_outcome"),
+            "assessed_at": assessment_block.get("assessed_at"),
+            "assessment_input_sha256": assessment_block.get(
+                "assessment_input_sha256"
+            ),
+            "prompt_version": assessment_block.get("prompt_version"),
+            "model": assessment_block.get("model"),
+            "uncertainty": assessment_block.get("uncertainty"),
+            "recommendation": assessment_block.get("recommendation"),
+            "professional_vs_project": assessment_block.get(
+                "professional_vs_project"
+            ),
+            "alternative_experience_acceptance": assessment_block.get(
+                "alternative_experience_acceptance"
+            ),
+            "employer_flexibility": assessment_block.get(
+                "employer_flexibility"
+            ),
+            "missing_information": list(item.get("missing_information") or []),
+            "decision_conditions": list(
+                item.get("decision_conditions") or []
+            ),
+            "trade_offs": list(item.get("trade_offs") or []),
+            "candidate_evidence_gaps": list(
+                assessment_block.get("candidate_evidence_gaps") or []
+            ),
+            "candidate_strengths": list(
+                assessment_block.get("candidate_strengths") or []
+            ),
+            "requirements": assessment_block.get("requirements") or [],
+        }
+        employer = item.get("employer_intelligence")
+        record["employer_intelligence"] = {
+            "available": bool(employer.get("available"))
+            if isinstance(employer, Mapping)
+            else False,
+            "primary": employer.get("primary")
+            if isinstance(employer, Mapping)
+            else None,
+            "links": list(employer.get("links") or [])
+            if isinstance(employer, Mapping)
+            else [],
+        }
+        decision = assessment_block.get("decision") or item.get("decision")
+        record["decision"] = dict(decision) if isinstance(decision, Mapping) else {}
+        record["l1"] = assessment_block.get("l1")
+        record["l2"] = assessment_block.get("l2")
+        record["source_type"] = "job_description"
+        result.append(record)
+    return tuple(result)
+
+
+def _load_career_evidence(run_id: str) -> Mapping[str, Any]:
+    """Load the same persisted evidence Career Decision Support uses.
+
+    The PostgreSQL connection is opened read-only.  This helper is intentionally
+    separate from the CDS report renderer so Resume Intelligence can reuse the
+    loader and builder without changing assessment outcomes or rebuilding
+    Employer Intelligence.
+    """
+
+    try:
+        from scripts import career_decision_support as cds
+        from scripts.jobquest_db import close, connect, load_database_settings
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise ResumeIntelligenceError(
+            f"Career Decision Support persistence is unavailable: {exc}"
+        ) from exc
+    connection = None
+    try:
+        connection = connect(load_database_settings())
+        connection.read_only = True
+        return cds._load_evidence(connection, run_id, None)
+    except Exception as exc:
+        raise ResumeIntelligenceError(
+            f"unable to load current assessments for run {run_id}: {exc}"
+        ) from exc
+    finally:
+        if connection is not None:
+            close(connection)
+
+
+def load_run_assessed_opportunities(
+    *,
+    run_id: str,
+    data_dir: Path | str | None = None,
+    postgres: bool = False,
+) -> tuple[dict[str, Any], ...]:
+    """Load current assessment results for a run without finalized evaluations.
+
+    Runs that completed with information-gated assessments can have current
+    ASSESSED INSUFFICIENT_INFORMATION rows and screening decisions while their
+    checkpoint contains no FINAL evaluation.  Existing Resume Intelligence only
+    accepted finalized checkpoint evaluations, so this loader reuses the Career
+    Decision Support evidence path and preserves the assessment/EI context.
+
+    ``data_dir`` is accepted for interface symmetry but only the PostgreSQL
+    persistence path is supported by this loader; use ``--opportunities-json``
+    for an explicit offline opportunity set.
+    """
+
+    del data_dir  # retained for callers that pass the same argument shape
+    if not postgres:
+        raise ResumeIntelligenceError(
+            "--current-assessments requires --postgres; "
+            "use --opportunities-json for an explicit offline opportunity set"
+        )
+    run_id = str(run_id or "").strip()
+    if not run_id:
+        raise ResumeIntelligenceError("run_id is required")
+    try:
+        evidence = _load_career_evidence(run_id)
+        cds = _career_decision_support_module()
+        report = cds.build_career_decision_support(evidence)
+    except ResumeIntelligenceError:
+        raise
+    except Exception as exc:
+        raise ResumeIntelligenceError(
+            f"unable to load current assessments for run {run_id}: {exc}"
+        ) from exc
+    return _opportunities_from_career_report(report)
+
+
 def _resume_metadata(candidate: Mapping[str, Any]) -> Mapping[str, Any]:
     section = _candidate_section(candidate)
     resume = section.get("resume")
@@ -353,7 +560,7 @@ def load_resume_for_integration(
 
     An explicit local path or text is an override, but it still goes through
     the same extractor/provenance path.  Without an override, the candidate's
-    configured resume (including Google Drive) is loaded.
+    configured resume (local canonical, or legacy Google Drive/Docs) is loaded.
     """
 
     if resume_text is not None and resume_path is not None:
@@ -595,6 +802,183 @@ def _evidence_counts(
         (record.source_type, record.classification, record.experience_context)
         for record in result.evidence
     )
+
+
+def _report_opportunity_label(item: Mapping[str, Any]) -> str:
+    opportunity = item.get("opportunity")
+    if not isinstance(opportunity, Mapping):
+        opportunity = item
+    title = str(
+        opportunity.get("job_title")
+        or opportunity.get("title")
+        or item.get("opportunity_id")
+        or "Unknown"
+    ).strip()
+    company = str(opportunity.get("company") or "").strip()
+    return f"{title} @ {company}" if company else title
+
+
+def _validate_career_context(
+    report: Mapping[str, Any],
+    opportunities: Sequence[Mapping[str, Any]],
+    run_id: str | None,
+) -> None:
+    """Ensure a supplied Career Decision Support report covers the same run.
+
+    A report from another run would otherwise contaminate the Resume
+    Intelligence context.  The check is deliberately identity-based: the
+    assessments themselves are not recalculated.
+    """
+
+    cds_ids = {
+        str(item.get("opportunity_id") or "")
+        for item in report.get("opportunities") or ()
+        if isinstance(item, Mapping)
+    }
+    opportunity_ids = {
+        str(opportunity.get("opportunity_id") or "")
+        for opportunity in opportunities
+    }
+    if not cds_ids or not opportunity_ids or cds_ids != opportunity_ids:
+        raise ResumeIntelligenceError(
+            "Career Decision Support report opportunity IDs do not match the "
+            f"opportunities for run {run_id or 'explicit opportunities'}; "
+            f"report={sorted(cds_ids)} opportunities={sorted(opportunity_ids)}"
+        )
+
+
+def _assessment_context_lines(
+    opportunities: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Describe persisted assessment and Employer Intelligence context."""
+
+    lines = [
+        "## Persisted assessment and employer context",
+        "",
+        "These records are reused from the existing run. Resume Intelligence "
+        "does not change any assessment outcome, screening decision, or "
+        "Employer Intelligence result.",
+        "",
+    ]
+    for opportunity in opportunities:
+        assessment = opportunity.get("assessment")
+        if not isinstance(assessment, Mapping):
+            continue
+        title = _opportunity_label(opportunity)
+        lines.append(f"### {title}")
+        outcome = assessment.get("assessment_outcome") or "UNKNOWN"
+        assessment_id = assessment.get("assessment_id") or "unknown"
+        lines.append(
+            f"- Assessment: `{assessment_id}` — {outcome} "
+            f"(status: {assessment.get('assessment_status') or 'unknown'})."
+        )
+        decision = opportunity.get("decision")
+        if isinstance(decision, Mapping) and decision.get("final_outcome"):
+            lines.append(
+                f"- Screening decision: `{decision.get('final_outcome')}`."
+            )
+        if assessment.get("uncertainty"):
+            lines.append(f"- Assessment uncertainty: {assessment['uncertainty']}")
+        missing = assessment.get("missing_information") or []
+        if missing:
+            lines.append("- Missing information:")
+            lines.extend(f"  - {item}" for item in missing)
+        employer = opportunity.get("employer_intelligence")
+        if isinstance(employer, Mapping) and employer.get("available"):
+            primary = employer.get("primary")
+            primary = primary if isinstance(primary, Mapping) else {}
+            lines.append(
+                "- Employer Intelligence: "
+                f"{primary.get('entity_type') or 'record'}."
+            )
+            limitations = primary.get("limitations") or []
+            if limitations:
+                lines.append("- Employer Intelligence limitations:")
+                lines.extend(f"  - {item}" for item in limitations)
+            flexibility = primary.get("employer_flexibility_evidence")
+            alternatives = primary.get("experience_alternatives_evidence")
+            if flexibility:
+                lines.append(f"- Employer flexibility evidence: {flexibility}.")
+            if alternatives:
+                lines.append(
+                    f"- Alternative-experience evidence: {alternatives}."
+                )
+        else:
+            lines.append(
+                "- Employer Intelligence: no Employer Intelligence record."
+            )
+        lines.append(
+            "- Resume Intelligence does not treat this outcome as Suitable, "
+            "Not Suitable, or a rejection."
+        )
+        lines.append("")
+    return lines
+
+
+def _career_context_lines(report: Mapping[str, Any]) -> list[str]:
+    """Summarize a persisted Career Decision Support report without rebuilding it."""
+
+    status = report.get("status")
+    status = status if isinstance(status, Mapping) else {}
+    candidate = report.get("candidate")
+    candidate = candidate if isinstance(candidate, Mapping) else {}
+    lines = [
+        "## Career Decision Support context",
+        "",
+        f"- Report status: `{status.get('report_status') or 'unknown'}`.",
+    ]
+    assessment_counts = status.get("assessment_outcome_counts")
+    if isinstance(assessment_counts, Mapping):
+        lines.append(
+            "- Assessment outcomes: "
+            f"`{json.dumps(assessment_counts, sort_keys=True)}`."
+        )
+    decision_counts = status.get("screening_decision_counts")
+    if isinstance(decision_counts, Mapping):
+        lines.append(
+            "- Screening decisions: "
+            f"`{json.dumps(decision_counts, sort_keys=True)}`."
+        )
+    gaps = candidate.get("candidate_evidence_gaps") or []
+    if gaps:
+        lines.append(
+            "- Candidate evidence gaps: "
+            + "; ".join(str(item) for item in gaps)
+            + "."
+        )
+    for item in report.get("opportunities") or ():
+        if not isinstance(item, Mapping):
+            continue
+        lines.append("")
+        lines.append(f"### {_report_opportunity_label(item)}")
+        assessment = item.get("assessment")
+        assessment = assessment if isinstance(assessment, Mapping) else {}
+        if assessment.get("assessment_outcome"):
+            lines.append(
+                f"- Assessment: {assessment['assessment_outcome']}."
+            )
+        missing = item.get("missing_information") or []
+        if missing:
+            lines.append(
+                "- Missing information: "
+                + " ".join(str(value) for value in missing)
+                + "."
+            )
+        conditions = item.get("decision_conditions") or []
+        if conditions:
+            lines.append(
+                "- Decision conditions: "
+                + " ".join(str(value) for value in conditions)
+                + "."
+            )
+    lines.extend(
+        [
+            "",
+            "This section reuses the persisted Career Decision Support report; "
+            "it does not rebuild, replace, or change it.",
+        ]
+    )
+    return lines
 
 
 def _opportunity_label(opportunity: Mapping[str, Any]) -> str:
@@ -904,6 +1288,8 @@ def build_report(
     run_id: str | None = None,
     research_brief: Mapping[str, Any] | None = None,
     research_source: str | None = None,
+    career_decision_support: Mapping[str, Any] | None = None,
+    career_decision_support_source: str | None = None,
     level: str = core.LEVEL,
 ) -> str:
     if level not in {core.LEVEL, core.LEVEL_2}:
@@ -946,6 +1332,11 @@ def build_report(
         f"cache_key={resume_evidence.cache_key or 'none'}",
         f"Opportunity source: {opportunity_source}"
         + (f" (run: {run_id})" if run_id else ""),
+        (
+            f"Career Decision Support context: {career_decision_support_source}"
+            if career_decision_support_source
+            else "Career Decision Support context: not used"
+        ),
         (
             f"Deeper research: included"
             + (f" (brief source: {research_source})" if research_source else " (embedded)")
@@ -1033,6 +1424,10 @@ def build_report(
             "",
         ]
     )
+    if any(isinstance(opportunity.get("assessment"), Mapping) for opportunity in opportunities):
+        lines.extend(_assessment_context_lines(opportunities))
+    if career_decision_support is not None:
+        lines.extend(_career_context_lines(career_decision_support))
     if research_brief is not None:
         lines.extend(
             _research_section_lines(
@@ -1218,6 +1613,32 @@ def build_report(
             f"- Input format is {resume_evidence.input_format}. Document "
             "structure/metadata inspection is not an ATS parser validation, "
             "and no ATS parser was tested.",
+        ]
+    )
+    outcomes = [
+        (opportunity.get("assessment") or {}).get("assessment_outcome")
+        for opportunity in opportunities
+        if isinstance(opportunity.get("assessment"), Mapping)
+    ]
+    if outcomes and all(
+        outcome == "INSUFFICIENT_INFORMATION" for outcome in outcomes
+    ):
+        lines.append(
+            f"- All {len(outcomes)} scoped assessments are "
+            "INSUFFICIENT_INFORMATION and the corresponding screening "
+            "decisions are DEFER; this report is information-gated and makes "
+            "no suitability or application recommendation."
+        )
+    if career_decision_support is not None:
+        status = career_decision_support.get("status")
+        if isinstance(status, Mapping) and status.get("all_insufficient_information"):
+            lines.append(
+                "- The reused Career Decision Support report confirms that all "
+                "scoped outcomes are information-deficit/non-rejection records; "
+                "it is not a suitability or application recommendation."
+            )
+    lines.extend(
+        [
             "- Recommendations are advisory and read-only. They do not modify "
             "the resume or make an application decision.",
             "",
@@ -1242,6 +1663,8 @@ def analyze_resume_intelligence(
     resume_evidence: ExtractionResult | None = None,
     research_brief: ResearchBrief | Mapping[str, Any] | None = None,
     research_source: str | None = None,
+    career_decision_support: Mapping[str, Any] | None = None,
+    career_decision_support_source: str | None = None,
     level: str = core.LEVEL,
 ) -> dict[str, Any]:
     if model is None:
@@ -1309,6 +1732,8 @@ def analyze_resume_intelligence(
         run_id=run_id,
         research_brief=research_brief_to_dict(brief) if brief is not None else None,
         research_source=research_source,
+        career_decision_support=career_decision_support,
+        career_decision_support_source=career_decision_support_source,
         level=level,
     )
     payload = result.to_dict()
@@ -1324,6 +1749,25 @@ def analyze_resume_intelligence(
             "research_source": research_source,
             "research_status": (
                 research_status_summary(brief) if brief is not None else None
+            ),
+            "career_decision_support": (
+                {
+                    "report_status": (
+                        career_decision_support.get("status") or {}
+                    ).get("report_status"),
+                    "report_fingerprint": career_decision_support.get(
+                        "report_fingerprint"
+                    ),
+                    "opportunity_ids": [
+                        item.get("opportunity_id")
+                        for item in (
+                            career_decision_support.get("opportunities") or ()
+                        )
+                        if isinstance(item, Mapping)
+                    ],
+                }
+                if career_decision_support is not None
+                else None
             ),
             "ats": (
                 asdict(result.ats_assessment)
@@ -1347,6 +1791,7 @@ def analyze_resume_intelligence(
                 },
                 "opportunities": opportunity_source,
                 "run_id": run_id,
+                "career_decision_support": career_decision_support_source,
             },
             "confirmation_questions": _confirmation_questions(result),
             "report": report,
@@ -1408,6 +1853,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id", help="existing JobQuest run ID whose current/final evaluations are reused")
     parser.add_argument("--postgres", action="store_true", help="read the run checkpoint/opportunities from PostgreSQL")
     parser.add_argument(
+        "--current-assessments",
+        action="store_true",
+        help=(
+            "load current assessment_results and Employer Intelligence context "
+            "for --run-id instead of requiring finalized checkpoint evaluations"
+        ),
+    )
+    parser.add_argument(
+        "--career-decision-support-json",
+        type=Path,
+        help=(
+            "validated Career Decision Support report JSON whose context is "
+            "reused (and not rebuilt) in the Resume Intelligence report"
+        ),
+    )
+    parser.add_argument(
         "--json-data-dir",
         type=Path,
         help="JSON data directory for --run-id (default: $JOBQUEST_DATA_DIR or .jobquest)",
@@ -1449,6 +1910,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.current_assessments:
+            if args.opportunities_json is not None:
+                parser.error("--current-assessments cannot be combined with --opportunities-json")
+            if args.run_id is None:
+                parser.error("--current-assessments requires --run-id")
+            if not args.postgres:
+                parser.error("--current-assessments requires --postgres")
         if bool(args.opportunities_json) == bool(args.run_id):
             parser.error("provide exactly one of --opportunities-json or --run-id")
         if args.postgres and not args.run_id:
@@ -1482,7 +1950,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         candidate = _load_yaml_mapping(args.candidate, "candidate profile")
         preferences = _load_yaml_mapping(args.preferences, "preferences")
 
-        if args.opportunities_json is not None:
+        career_decision_support = None
+        career_decision_support_source = None
+        if args.career_decision_support_json is not None:
+            try:
+                career_decision_support = json.loads(
+                    args.career_decision_support_json.read_text(encoding="utf-8")
+                )
+            except OSError as exc:
+                raise ResumeIntelligenceError(
+                    f"unable to read Career Decision Support report "
+                    f"{args.career_decision_support_json}: {exc}"
+                ) from exc
+            except json.JSONDecodeError as exc:
+                raise ResumeIntelligenceError(
+                    f"invalid Career Decision Support report JSON "
+                    f"{args.career_decision_support_json}: {exc}"
+                ) from exc
+            if not isinstance(career_decision_support, Mapping):
+                raise ResumeIntelligenceError(
+                    "--career-decision-support-json must contain a JSON object"
+                )
+            career_decision_support_source = (
+                "Career Decision Support report JSON: "
+                f"{args.career_decision_support_json}"
+            )
+
+        if args.current_assessments:
+            opportunities = load_run_assessed_opportunities(
+                run_id=args.run_id,
+                postgres=True,
+            )
+            opportunity_source = (
+                f"current assessment results for run: {args.run_id} (PostgreSQL)"
+            )
+            run_id = args.run_id
+        elif args.opportunities_json is not None:
             opportunities = load_opportunities_json(args.opportunities_json)
             opportunity_source = f"opportunities JSON: {args.opportunities_json}"
             run_id = None
@@ -1498,6 +2001,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 + (" (PostgreSQL)" if args.postgres else " (JSON data directory)")
             )
             run_id = args.run_id
+
+        if career_decision_support is not None:
+            _validate_career_context(
+                career_decision_support,
+                opportunities,
+                args.run_id,
+            )
 
         resume_evidence = load_resume_for_integration(
             candidate,
@@ -1515,6 +2025,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             resume_evidence=resume_evidence,
             research_brief=research_brief,
             research_source=research_source,
+            career_decision_support=career_decision_support,
+            career_decision_support_source=career_decision_support_source,
             level=core.LEVEL if args.level == 1 else core.LEVEL_2,
             model=completion_source,
         )

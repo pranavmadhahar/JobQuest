@@ -306,6 +306,14 @@ def build_tracker_row_v2(
         research_summary = ""
         research_sources = ""
 
+    tracker_suitability = (
+        _text(evaluation.get("overall_suitability")) if final else ""
+    ) or _text(
+        opportunity.get("suitability")
+        or opportunity.get("Suitability")
+        or opportunity.get("legacy_suitability")
+    )
+
     return [
         str(opportunity.get("opportunity_id") or opportunity.get("job_id") or ""),
         str(opportunity.get("job_title") or ""),
@@ -320,11 +328,7 @@ def build_tracker_row_v2(
         str(opportunity.get("canonical_url") or opportunity.get("job_url") or ""),
         _url_display(verification),
         str(opportunity.get("first_seen_at") or opportunity.get("date_discovered") or ""),
-        str(opportunity.get("suitability")
-        or opportunity.get("Suitability")
-        or opportunity.get("legacy_suitability")
-        or ""
-    ),
+        tracker_suitability,
         confidence,
         _text(evaluation.get("experience_assessment") or evaluation.get("experience_summary") or experience),
         _text(evaluation.get("match_explanation") or evaluation.get("explanation") or overall),
@@ -450,6 +454,7 @@ def build_run_row_v2(
         (
             "Partial"
             if record.get("assessment_scope")
+            and not record.get("assessment_complete")
             else value("run_status", "Run Status") or "Partial"
         ),
         value("candidate_profile_version", "Candidate Profile Version") or "",

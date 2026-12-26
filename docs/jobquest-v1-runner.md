@@ -140,12 +140,28 @@ Fields:
   enabled but no authorized sender is supplied, the runner fails closed. When
   Gmail is not explicitly enabled, an existing enabled state is ignored and
   Gmail remains `Disabled`.
-- `reporting.gmail_dry_run` defaults to false. It builds and validates the
+`- reporting.gmail_dry_run` defaults to false. It builds and validates the
   report with the existing Gmail policy and returns status `DryRun` with exit
   code 0 without sending, creating ledger entries, incrementing authorization
   or pilot counts, or changing the state file. It requires a state path and a
   positive run number and fails closed with exit code 5 if either is missing or
   invalid. It does not require a sender or read-back adapter.
+- `reporting.gmail_send_authorized` defaults to false and is required for a
+  live send. It is an explicit per-run authorization; omission or false returns
+  `Disabled`/denied without creating a ledger intent or consuming a pilot
+  attempt. A live send also requires the global `JOBQUEST_GMAIL_ENABLED`
+  kill switch to be enabled, `gmail_enabled` true, an enabled state file, a
+  valid sender and all other recipient/sender/cap/duplicate/content policies.
+  `gmail_dry_run` does not require this flag.
+- `reporting.gmail_artifact` optionally supplies an exact approved `.xlsx`
+  artifact instead of a generated report. It must contain exactly `path`,
+  `sha256` and `run_id`; the path must resolve inside the trusted reports root
+  without symlinks/outside-root/`..`, the exact bytes must match SHA256, and
+  the workbook must pass the 32-column, Run Summary, final-recommendation and
+  URL-verification checks before attachment. `gmail_artifact` cannot be used
+  with a generated report; either the report or the artifact is accepted.
+  Gmail OAuth/reauthorization details are in
+  [docs/jobquest-v1-gmail-api.md](jobquest-v1-gmail-api.md).
 - `handlers` is optional for library callers and must contain both `l2` and
   `evaluation` when present. Each value is a `module:attribute` callable spec.
   The real `run_pipeline` requires both handlers. `handlers.*: "default"` is
@@ -304,18 +320,18 @@ The supported assessment and Resume Intelligence path is the native plugin at `p
 
 The standalone runner has no JobQuest-side model or provider execution. Direct `scripts/jobquest_run.py` is not the supported assessment path; use the `jobquest_prepare_assessment` / `jobquest_submit_assessment` and `jobquest_prepare_resume` / `jobquest_submit_resume` plugin tools.
 
-For a plugin installed outside the source checkout, set `JOBQUEST_PLUGIN_ROOT` to the repository root. For installation tests, use an isolated `HERMES_HOME`; do not activate a plugin without explicit approval. As of 2026-12-18, the active default profile already has an enabled `jobquest` symlink to this checkout, but its long-lived gateway has not been restarted and loaded-tool state is unverified. The plugin source/manifest registers 10 tools; current `hermes plugins doctor` with `JOBQUEST_PLUGIN_ROOT` reports 10 tools/0 hooks. The 2026-12-18 local-Git installation/doctor evidence showed 7 tools before the assessment status/protect/finalize tools were added. The wheel includes `plugins/hermes` and `plugin.yaml`; remote GitHub installation and live tool/model execution remain unverified.
+For a plugin installed outside the source checkout, set `JOBQUEST_PLUGIN_ROOT` to the repository root. For installation tests, use an isolated `HERMES_HOME`; do not activate a plugin without explicit approval. The current plugin manifest/source registers 12 tools; `hermes plugins validate` passes with a warning about the retained private-core import in `plugins/hermes/tools.py:62`, and `hermes plugins doctor` reports 12 tools/0 hooks. The long-lived gateway remains unverified and was not restarted. The wheel includes `plugins/hermes` and `plugin.yaml`; remote GitHub installation remains unverified.
 
 ### One-shot tool-loading gap and clean-home fix (2026-12-18)
 
-The active default `HERMES_HOME` one-shot exposed only the 3 discovery tools: `tool_search` reported `jobquest` tool count 3, and a direct `jobquest_submit_assessment` call returned `'jobquest_submit_assessment' is not a known tool name`. The plugin source/manifest registers all 10, and `hermes plugins doctor` with `JOBQUEST_PLUGIN_ROOT` reports 10 tools/0 hooks. The clean-home evidence below was recorded when the plugin registered 7 tools; current doctor reports 10. The active home/gateway was carrying a stale 3-tool registration from before the prepare/submit source was updated; this is a session/tool-registration problem, not a plugin-code or root-resolution failure (the clean home works with or without `JOBQUEST_PLUGIN_ROOT`).
+The historical active-default `HERMES_HOME` one-shot exposed only the 3 discovery tools: `tool_search` reported `jobquest` tool count 3, and a direct `jobquest_submit_assessment` call returned `'jobquest_submit_assessment' is not a known tool name`. At that time, plugin source/manifest/doctor evidence reported 10 tools and the clean-home evidence had 7; these were historical registrations, not current counts. Current validation and doctor results are recorded in the current native Hermes plugin section above; the long-running gateway remains unverified and was not restarted.
 
-Minimal fix: use a dedicated clean one-shot home, `/home/pranav/.local/share/jobquest/hermes-one-shot`, with symlinks to the active config/auth, the repo plugin, and active skills. Run one-shot workflows with:
+Minimal fix: use a dedicated clean one-shot home, `${HOME}/.local/share/jobquest/hermes-one-shot`, with symlinks to the active config/auth, the repo plugin, and active skills. Run one-shot workflows with:
 
 ```bash
 cd <jobquest-repo>
-HERMES_HOME=/home/pranav/.local/share/jobquest/hermes-one-shot \
-JOBQUEST_PLUGIN_ROOT=/home/pranav/Den/JobQuest \
+HERMES_HOME="${HOME}/.local/share/jobquest/hermes-one-shot" \
+JOBQUEST_PLUGIN_ROOT="$PWD" \
 hermes chat --query-file <request> --oneshot --toolsets jobquest \
   --max-turns <N> --format stream-json
 ```
@@ -324,18 +340,18 @@ Do not pass `--run-budget`: Hermes rejects it as an unsupported gateway CLI opti
 
 
 
-Operational persistence uses PostgreSQL migrations `0001`–`0008` in the repository; production is recorded at `0004`. Migrations `0001`–`0003` retain their historical checksums; the migration runner accepts their exact legacy single-trailing-newline normalization without changing recorded hashes. Production `0004` was applied after backup/restore and disposable-database rehearsal; schema and `migrate check` are verified. `0005`–`0008` add assessment work items/results, L2 DEFER evidence/L1 review, scope/provenance/identity reconciliation, and the append-only completion ledger; applying them to production is a separate migration requiring backup/approval/verification. See C5 in `docs/jobquest-v1-implementation-status.md`. The assessment workflow has also been verified on fresh disposable PostgreSQL databases with `0001`–`0008`.
+Operational persistence uses PostgreSQL migrations `0001`–`0009` in the repository; the disposable integration database is verified at `0009`. Production is recorded at `0004`; migrations `0005`–`0009` have not been applied to production and require separate approval/backup/verification. The assessment workflow has also been verified on fresh disposable PostgreSQL databases at schema `0009`.
 
 - A provider 429 with a declared `Retry-After`/reset is persisted as a `DEFERRED` attempt, and the run returns `Partial`. The runner does not retry early, sleep through the reset, or treat the deferral as a terminal failure. Re-running the same run ID after eligibility records a new attempt and resumes; successful snapshots and completed checkpoints are reused. Logical call IDs stay stable; attempt 1 may use the logical ID when new, while later attempts include the run ID so a resumed run cannot collide with another run's attempt.
 - Invalid structured L2 output gets one focused correction. The original attempt becomes `INVALID_OUTPUT`; a successful correction is `SUCCEEDED`. Transport failures, timeouts and 429s are not corrected. Without a correction the opportunity is `Not Evaluated`/`Partial`; the ledger preserves the error provenance and attempt history.
 - `run_request` acquires a PostgreSQL session advisory lock when it owns the connection and its opportunity repository is `PostgresOpportunityRepository`. If another session holds the same run ID, the runner returns exit code `5` with `another run is active for run_id ...` and does not invoke the pipeline. The lock is released in `finally`; caller-provided connections and offline paths skip it. Migration processes do not take the lock.
-- The full suite passes `904 passed, 21 skipped, 2 xfailed` with the default active and isolated `HERMES_HOME` configurations when PostgreSQL integration DSNs are unset. The focused Commit 5 suite passes `11 passed, 1 skipped, 2 xfailed`. The full PostgreSQL integration suite passes `18` against the disposable `jobquest_it_commit4_20261219t130500z` database at schema `0008`. Pyright configured scope 0, compileall OK, and `git diff --check` clean. Production migration checks pass at the recorded `0004`; `0005`–`0008` are the repository head and require separate production migration/verification. These results do not represent a live discovery/model/reporting run. Retired broker/proxy unit and integration suites were removed.
+- Current offline suite: `1099 passed, 28 skipped` with default and isolated `HERMES_HOME`, PostgreSQL integration DSNs unset. Focused Commit 7 D1/D2 suite: `10 passed`; broader Commit 5/7 offline set: `32 passed, 1 skipped`; plugin/CLI focused set: `63 passed`. Pyright configured scope: 0 errors/0 warnings/0 informations. The separate 18-test PostgreSQL integration result is historical evidence against disposable schema `0008`; this package did not rerun that truncating suite against the preserved operational schema `0009`. Production remains at the historical `0004` and was not migrated. These results do not represent a live discovery/model/reporting run. D1/D2 are resolved; xfails removed.
 
 ## Native Hermes plugin path
 
-The single supported plugin is `plugins/hermes` (manifest name `jobquest`). It registers ten tools: three discovery tools (`jobquest_search`, `jobquest_resume`, `jobquest_expand`), two Resume Intelligence prepare/submit tools (`jobquest_prepare_resume`, `jobquest_submit_resume`), and five assessment tools (`jobquest_prepare_assessment`, `jobquest_submit_assessment`, `jobquest_assessment_status`, `jobquest_protect_historical_assessments`, `jobquest_finalize_assessment`). Hermes Agent owns reasoning, model execution, structured completion generation and correction. JobQuest prepares deterministic context, validates Hermes-supplied output, persists results and ledger attempts, and returns remaining work.
+The single supported plugin is `plugins/hermes` (manifest name `jobquest`). It registers twelve tools: three discovery tools (`jobquest_search`, `jobquest_resume`, `jobquest_expand`), two Resume Intelligence prepare/submit tools (`jobquest_prepare_resume`, `jobquest_submit_resume`), six assessment tools (`jobquest_prepare_assessment`, `jobquest_submit_assessment`, `jobquest_submit_continuation_assessment`, `jobquest_assessment_status`, `jobquest_protect_historical_assessments`, `jobquest_finalize_assessment`), and the read-only `jobquest_database_health` check. Hermes Agent owns reasoning, model execution, structured completion generation and correction. JobQuest prepares deterministic context, validates Hermes-supplied output, persists results and ledger attempts, and returns remaining work.
 
-For installed copies outside the checkout, configure `JOBQUEST_PLUGIN_ROOT` to the repository root. The 2026-12-18 local-Git installation to an isolated `HERMES_HOME` and `hermes plugins doctor` were verified with 7 registrations; the copy remains disabled. Current source/manifest and doctor with `JOBQUEST_PLUGIN_ROOT` report 10. The wheel contains the plugin files and manifest. Remote GitHub installation and live tool execution remain unverified.
+For installed copies outside the checkout, configure `JOBQUEST_PLUGIN_ROOT` to the repository root. Current `hermes plugins validate` passes with a warning that `plugins/hermes/tools.py:62` imports private Hermes core API `agent.session_client_env.bound_client_env`; this compatibility seam is retained for closure and may break on Hermes releases. Doctor reports 12 registrations and zero hooks. Historical 2026-12-18 installation evidence showed 7 registrations and is not current. The wheel contains plugin files and manifest. Remote GitHub installation and live tool execution remain unverified.
 
 The no-URL identity fix is in `scripts/opportunity_repository.py::resolve_raw_listing`: the identity-review INSERT has five parameters for five placeholders. URL-present linking and source behavior is unchanged. `tests/test_postgres_identity_no_url.py` covers URL-present linking/repeats and URL-absent ambiguity/repeats on PostgreSQL, including duplicate open-review behavior and no speculative merge.
 

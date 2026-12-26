@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -363,7 +364,7 @@ def _valid_payload() -> dict[str, Any]:
             resume_evidence_ids=[heading.evidence_id],
             claims=[_claim("ats-c3", "Professional Experience", [heading.evidence_id])],
             section="Professional Experience",
-            candidate_support="NOT_APPLICABLE",
+            candidate_support="PARTIAL_CONTEXT_LIMIT",
         ),
         _finding(
             "ats-kw-002",
@@ -471,7 +472,7 @@ def _valid_payload_docx() -> dict[str, Any]:
         "input_format": "DOCX",
         "inspected": True,
         "parser_tested": False,
-        "structure": {
+        "structure_metadata": {
             "input_format": "DOCX",
             "paragraph_count": 6,
             "heading_count": 2,
@@ -510,7 +511,7 @@ def _write_docx_resume(path: Path) -> Path:
         else:
             document.add_paragraph(line)
     path.write_bytes(b"")
-    document.save(path)
+    document.save(str(path))
     return path
 
 
@@ -1532,3 +1533,198 @@ def test_cli_with_explicit_completion_uses_injected_source(
     payload = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
     assert payload["mode"] == "READ_ONLY_ISOLATED"
     assert payload["recommendations"]
+
+
+def test_current_assessments_requires_postgres(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+
+    with pytest.raises(SystemExit) as exc:
+        integration.main(
+            [
+                "--candidate",
+                str(candidate_path),
+                "--preferences",
+                str(preferences_path),
+                "--run-id",
+                "run-1",
+                "--current-assessments",
+                "--completion-json",
+                str(tmp_path / "completion.json"),
+            ]
+        )
+    assert exc.value.code == 2
+    assert "--current-assessments requires --postgres" in capsys.readouterr().err
+
+
+def test_current_assessments_rejects_opportunities_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(json.dumps({"opportunities": JOBS}), encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        integration.main(
+            [
+                "--candidate",
+                str(candidate_path),
+                "--preferences",
+                str(preferences_path),
+                "--opportunities-json",
+                str(opportunities_path),
+                "--run-id",
+                "run-1",
+                "--current-assessments",
+                "--completion-json",
+                str(tmp_path / "completion.json"),
+            ]
+        )
+    assert exc.value.code == 2
+    assert "cannot be combined" in capsys.readouterr().err
+
+
+def test_opportunities_from_career_report_preserves_assessment_and_employer_context() -> None:
+    report = {
+        "opportunities": [
+            {
+                "opportunity_id": "opp-1",
+                "opportunity": {
+                    "opportunity_id": "opp-1",
+                    "job_title": "Data Engineer",
+                    "company": "Acme",
+                },
+                "assessment": {
+                    "assessment_id": "a1",
+                    "assessment_status": "ASSESSED",
+                    "assessment_outcome": "INSUFFICIENT_INFORMATION",
+                    "requirements": [
+                        {"requirement": "Requires: Python"},
+                        {"requirement": "Requires: SQL"},
+                    ],
+                    "job_description_snippet": "Requires: Python\nRequires: SQL",
+                    "decision": {"final_outcome": "DEFER"},
+                    "uncertainty": "screening context",
+                    "candidate_evidence_gaps": ["gap-1"],
+                    "candidate_strengths": ["strength-1"],
+                },
+                "missing_information": ["missing-1"],
+                "decision_conditions": ["condition-1"],
+                "trade_offs": ["trade-off-1"],
+                "employer_intelligence": {
+                    "available": True,
+                    "primary": {
+                        "entity_type": "company",
+                        "limitations": ["employer-limit"],
+                        "employer_flexibility_evidence": "flex",
+                        "experience_alternatives_evidence": "alt",
+                    },
+                    "links": ["link-1"],
+                },
+            }
+        ]
+    }
+    opportunities = integration._opportunities_from_career_report(report)
+    assert len(opportunities) == 1
+    opportunity = opportunities[0]
+    assert opportunity["opportunity_id"] == "opp-1"
+    assert opportunity["job_title"] == "Data Engineer"
+    assert opportunity["requirements"] == ["Requires: Python", "Requires: SQL"]
+    assert opportunity["description"] == "Requires: Python Requires: SQL"
+    assert opportunity["assessment"]["assessment_outcome"] == "INSUFFICIENT_INFORMATION"
+    assert opportunity["decision"] == {"final_outcome": "DEFER"}
+    assert opportunity["decision"]["final_outcome"] == "DEFER"
+    assert opportunity["assessment"]["missing_information"] == ["missing-1"]
+    assert opportunity["assessment"]["candidate_evidence_gaps"] == ["gap-1"]
+    assert opportunity["assessment"]["candidate_strengths"] == ["strength-1"]
+    assert opportunity["employer_intelligence"]["available"] is True
+    assert opportunity["employer_intelligence"]["primary"]["entity_type"] == "company"
+    assert opportunity["employer_intelligence"]["links"] == ["link-1"]
+
+
+def test_validate_career_context_rejects_mismatched_run() -> None:
+    report = {"opportunities": [{"opportunity_id": "opp-9"}]}
+    with pytest.raises(integration.ResumeIntelligenceError, match="do not match"):
+        integration._validate_career_context(
+            report,
+            [{"opportunity_id": "opp-1"}, {"opportunity_id": "opp-2"}],
+            "run-1",
+        )
+
+
+def test_cli_rejects_career_report_with_mismatched_opportunity_ids(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+    opportunities_path = tmp_path / "opportunities.json"
+    opportunities_path.write_text(json.dumps({"opportunities": JOBS}), encoding="utf-8")
+    resume_path = tmp_path / "resume.txt"
+    resume_path.write_text(RESUME, encoding="utf-8")
+    cds_path = tmp_path / "cds.json"
+    cds_path.write_text(
+        json.dumps({"opportunities": [{"opportunity_id": "opp-9"}]}),
+        encoding="utf-8",
+    )
+    completion_path = tmp_path / "completion.json"
+    completion_path.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+
+    assert (
+        integration.main(
+            [
+                "--candidate",
+                str(candidate_path),
+                "--preferences",
+                str(preferences_path),
+                "--opportunities-json",
+                str(opportunities_path),
+                "--resume-path",
+                str(resume_path),
+                "--completion-json",
+                str(completion_path),
+                "--career-decision-support-json",
+                str(cds_path),
+            ]
+        )
+        == 2
+    )
+    assert "do not match" in capsys.readouterr().err
+
+
+def test_load_run_assessed_opportunities_uses_current_assessments() -> None:
+    dsn = os.environ.get("JOBQUEST_IT_DATABASE_URL", "")
+    if not dsn or not any(
+        marker in dsn.lower() for marker in ("disposable", "_it_")
+    ):
+        pytest.skip("requires a disposable JobQuest PostgreSQL DSN")
+    run_id = os.environ.get(
+        "JOBQUEST_IT_RUN_ID",
+        "jq-fresh-20261222t102600z",
+    )
+    os.environ["JOBQUEST_DATABASE_URL"] = dsn
+    pgpass = os.environ.get("JOBQUEST_IT_PGPASSFILE")
+    if pgpass:
+        os.environ["PGPASSFILE"] = pgpass
+
+    try:
+        opportunities = integration.load_run_assessed_opportunities(
+            run_id=run_id,
+            postgres=True,
+        )
+    except integration.ResumeIntelligenceError as exc:
+        if "must identify exactly one run" in str(exc):
+            pytest.skip("run fixture is absent in this disposable database")
+        raise
+    assert len(opportunities) == 5
+    assert all(
+        opportunity["assessment"]["assessment_outcome"]
+        == "INSUFFICIENT_INFORMATION"
+        for opportunity in opportunities
+    )
+    assert any(
+        opportunity.get("employer_intelligence", {}).get("available")
+        for opportunity in opportunities
+    )

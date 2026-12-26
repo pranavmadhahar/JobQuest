@@ -1,0 +1,3 @@
+Generic Resume Intelligence example placeholder.
+
+This file is a non-personal, synthetic example used to document the local resume input path and file format. Replace it with an approved resume in a private, gitignored location; do not commit personal resume content.

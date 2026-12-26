@@ -8,18 +8,29 @@ do not make live Sheets/Gmail/LLM/URL/research calls.
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 from typing import Any, Mapping
 
 import pytest
+from openpyxl import Workbook
 
+import scripts.gmail_artifact as artifact_module
 import scripts.jobquest_run as runner_module
 from scripts.jobquest_db import DatabaseError, close, commit
-from scripts.gmail import GmailPilotState, load_gmail_state, save_gmail_state
+from scripts.gmail import (
+    GmailPilotState,
+    load_gmail_state,
+    report_digest,
+    save_gmail_state,
+)
+from scripts.gmail_artifact import load_artifact_report
+from scripts.gmail_ledger import GmailLedger, gmail_ledger_path
 from scripts.jobquest_run import (
     build_dependencies,
     run_request,
 )
+from scripts.reporting import TRACKER_V2_HEADERS
 from scripts.llm_calls import (
     JsonLLMCallLedger,
     LLMCallLedger,
@@ -49,6 +60,7 @@ from tests.test_jobquest_pg_repository_offline import FakeConnection
 
 
 TEST_RECIPIENT = "approved-recipient@example.com"
+TEST_SENDER = "sender@example.com"
 
 
 @pytest.fixture(autouse=True)
@@ -892,6 +904,7 @@ def test_cli_gmail_dry_run_with_real_pipeline_does_not_send_or_mutate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("JOBQUEST_PERSISTENCE", "json")
+    monkeypatch.setenv("JOBQUEST_GMAIL_ENABLED", "true")
     state_path = tmp_path / "gmail-state.json"
     save_gmail_state(
         state_path,
@@ -944,7 +957,7 @@ def test_cli_gmail_dry_run_with_real_pipeline_does_not_send_or_mutate(
         allow_offline_handlers=True,
     )
 
-    assert exit_code == 0
+    assert exit_code == 0, output
     assert output["ok"] is True
     assert output["status"] == "DryRun"
     assert output["gmail_status"] == "DryRun"
@@ -955,6 +968,308 @@ def test_cli_gmail_dry_run_with_real_pipeline_does_not_send_or_mutate(
     assert state.authorization_count == 0
     assert state.pilot_run_count == 0
     assert state.last_send_status == "Disabled"
+
+
+def test_cli_gmail_live_without_per_run_authorization_is_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBQUEST_PERSISTENCE", "json")
+    state_path = tmp_path / "gmail-state.json"
+    save_gmail_state(
+        state_path,
+        GmailPilotState(enabled=True, recipient=TEST_RECIPIENT, authorization_count=0, pilot_run_count=0),
+    )
+    before_bytes = state_path.read_bytes()
+    ledger_path = state_path.with_name(f"{state_path.stem}.ledger.jsonl")
+    assert not ledger_path.exists()
+
+    class _RecordingSender:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send(self, message: Mapping[str, Any]) -> dict[str, Any]:
+            self.calls += 1
+            return {"status": "sent", "message_id": "must-not-send"}
+
+        def read_back(
+            self,
+            context: Mapping[str, Any],
+        ) -> dict[str, Any] | None:
+            return None
+
+    sender = _RecordingSender()
+    dependencies = PipelineDependencies(
+        opportunity_repository=JsonOpportunityRepository(
+            tmp_path / "opportunities.json"
+        ),
+        run_checkpoint_repository=JsonRunCheckpointRepository(
+            tmp_path / "checkpoint.json"
+        ),
+        ledger=JsonLLMCallLedger(tmp_path / "llm-ledger.json"),
+        default_verification_attempts=_verification_attempts(),
+        default_research={"basis": "offline_fixture"},
+        gmail_state_path=str(state_path),
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        gmail_run_number=1,
+        gmail_send_authorized=False,
+    )
+
+    output, exit_code = run_request(
+        _request(
+            tmp_path,
+            reporting={
+                "gmail_enabled": True,
+                "gmail_state_path": str(state_path),
+                "gmail_run_number": 1,
+            },
+        ),
+        dependencies=dependencies,
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        pipeline_runner=runner_module.run_pipeline,
+        allow_offline_handlers=True,
+    )
+
+    assert exit_code == 0, output
+    assert output["ok"] is True
+    assert output["gmail_status"] == "Disabled"
+    assert sender.calls == 0
+    assert not ledger_path.exists()
+    assert state_path.read_bytes() == before_bytes
+    state = load_gmail_state(state_path)
+    assert state.authorization_count == 0
+    assert state.pilot_run_count == 0
+    assert state.last_send_status == "Disabled"
+
+
+def test_cli_gmail_live_with_per_run_authorization_sends_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBQUEST_PERSISTENCE", "json")
+    monkeypatch.setenv("JOBQUEST_GMAIL_ENABLED", "true")
+    state_path = tmp_path / "gmail-state.json"
+    save_gmail_state(
+        state_path,
+        GmailPilotState(enabled=True, recipient=TEST_RECIPIENT, authorization_count=0, pilot_run_count=0),
+    )
+    ledger_path = state_path.with_name(f"{state_path.stem}.ledger.jsonl")
+
+    class _RecordingSender:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.sent: dict[str, str] = {}
+
+        def send(self, message: Mapping[str, Any]) -> dict[str, Any]:
+            self.calls += 1
+            message_id = f"msg-{self.calls}"
+            self.sent[str(message["send_id"])] = message_id
+            return {"status": "sent", "message_id": message_id}
+
+        def read_back(
+            self,
+            context: Mapping[str, Any],
+        ) -> dict[str, Any] | None:
+            message_id = self.sent.get(str(context.get("send_id")))
+            if message_id is None:
+                return None
+            return {
+                "status": "sent",
+                "message_id": message_id,
+                "send_id": context.get("send_id"),
+                "run_id": context.get("run_id"),
+                "report_hash": context.get("report_hash"),
+            }
+
+    sender = _RecordingSender()
+    dependencies = PipelineDependencies(
+        opportunity_repository=JsonOpportunityRepository(
+            tmp_path / "opportunities.json"
+        ),
+        run_checkpoint_repository=JsonRunCheckpointRepository(
+            tmp_path / "checkpoint.json"
+        ),
+        ledger=JsonLLMCallLedger(tmp_path / "llm-ledger.json"),
+        default_verification_attempts=_verification_attempts(),
+        default_research={"basis": "offline_fixture"},
+        gmail_state_path=str(state_path),
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        gmail_run_number=1,
+        gmail_send_authorized=False,
+    )
+
+    output, exit_code = run_request(
+        _request(
+            tmp_path,
+            reporting={
+                "gmail_enabled": True,
+                "gmail_state_path": str(state_path),
+                "gmail_run_number": 1,
+                "gmail_send_authorized": True,
+            },
+        ),
+        dependencies=dependencies,
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        pipeline_runner=runner_module.run_pipeline,
+        allow_offline_handlers=True,
+    )
+
+    assert exit_code == 0, output
+    assert output["ok"] is True
+    assert output["gmail_status"] == "Sent"
+    assert sender.calls == 1
+    entries = GmailLedger(gmail_ledger_path(state_path)).read()
+    assert len(entries) == 2
+    assert entries[0]["event"] == "intent"
+    assert entries[1]["event"] == "sent"
+    for entry in (entries[0], entries[1]):
+        assert entry["authorization_source"] == "per_run"
+        assert entry["authorized"] is True
+    state = load_gmail_state(state_path)
+    assert state.authorization_count == 1
+    assert state.pilot_run_count == 1
+    assert state.last_send_status == "Sent"
+
+
+def test_cli_gmail_artifact_sends_exact_artifact_and_binds_ledger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBQUEST_PERSISTENCE", "json")
+    monkeypatch.setenv("JOBQUEST_GMAIL_ENABLED", "true")
+    monkeypatch.setattr(artifact_module, "DEFAULT_REPORTS_ROOT", tmp_path)
+    state_path = tmp_path / "gmail-state.json"
+    save_gmail_state(
+        state_path,
+        GmailPilotState(enabled=True, recipient=TEST_RECIPIENT, authorization_count=0, pilot_run_count=0),
+    )
+
+    artifact_path = tmp_path / "report.xlsx"
+    row: list[Any] = [None] * 32
+    row[0] = "opp_pipeline_artifact"
+    row[1] = "Engineer"
+    row[2] = "Acme"
+    row[3] = "Remote"
+    row[4] = "Full-time"
+    row[10] = "https://example.com/jobs/pipeline-artifact"
+    row[11] = "verified"
+    row[27] = "Strong Match"
+    row[29] = "Recommended"
+    row[30] = "Direct employer"
+    row[31] = "Final"
+    workbook = Workbook()
+    worksheet = workbook.active
+    assert worksheet is not None
+    worksheet.title = "Tracker"
+    worksheet.append(list(TRACKER_V2_HEADERS))
+    worksheet.append(row)
+    summary = workbook.create_sheet("Run Summary")
+    summary.append(["Field", "Value"])
+    summary.append(["Run ID", "run-runner-1"])
+    summary.append(["Generated At", "2026-12-21T00:00:00+00:00"])
+    workbook.save(artifact_path)
+    sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+    artifact = {
+        "path": artifact_path.name,
+        "sha256": sha256,
+        "run_id": "run-runner-1",
+    }
+
+    class _ArtifactRecordingSender:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.messages: list[Mapping[str, Any]] = []
+
+        def assert_sender_ready(self) -> str:
+            return TEST_SENDER
+
+        def send(self, message: Mapping[str, Any]) -> dict[str, Any]:
+            self.calls += 1
+            self.messages.append(message)
+            return {"status": "sent", "message_id": "msg-pipeline-artifact"}
+
+        def read_back(
+            self,
+            context: Mapping[str, Any],
+        ) -> dict[str, Any] | None:
+            attachment = self.messages[0]["attachment"]
+            data = attachment["data"]
+            return {
+                "status": "sent",
+                "message_id": "msg-pipeline-artifact",
+                "send_id": context.get("send_id"),
+                "run_id": context.get("run_id"),
+                "report_hash": context.get("report_hash"),
+                "attachment": {
+                    "filename": attachment["filename"],
+                    "content_type": attachment["content_type"],
+                    "byte_length": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                },
+            }
+
+    sender = _ArtifactRecordingSender()
+    dependencies = PipelineDependencies(
+        opportunity_repository=JsonOpportunityRepository(
+            tmp_path / "opportunities.json"
+        ),
+        run_checkpoint_repository=JsonRunCheckpointRepository(
+            tmp_path / "checkpoint.json"
+        ),
+        ledger=JsonLLMCallLedger(tmp_path / "llm-ledger.json"),
+        default_verification_attempts=_verification_attempts(),
+        default_research={"basis": "offline_fixture"},
+        gmail_state_path=str(state_path),
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        gmail_run_number=1,
+        gmail_send_authorized=False,
+        gmail_artifact=artifact,
+    )
+
+    output, exit_code = run_request(
+        _request(
+            tmp_path,
+            reporting={
+                "gmail_enabled": True,
+                "gmail_state_path": str(state_path),
+                "gmail_run_number": 1,
+                "gmail_send_authorized": True,
+                "gmail_artifact": artifact,
+            },
+        ),
+        dependencies=dependencies,
+        gmail_sender=sender,
+        gmail_read_back=sender.read_back,
+        pipeline_runner=runner_module.run_pipeline,
+        allow_offline_handlers=True,
+    )
+
+    assert exit_code == 0, output
+    assert output["ok"] is True
+    assert output["gmail_status"] == "Sent"
+    assert sender.calls == 1
+    assert sender.messages[0]["attachment"]["data"] == artifact_path.read_bytes()
+    entries = GmailLedger(gmail_ledger_path(state_path)).read()
+    assert len(entries) == 2
+    assert entries[0]["event"] == "intent"
+    assert entries[1]["event"] == "sent"
+    binding = load_artifact_report(artifact, run_number=1)
+    for entry in (entries[0], entries[1]):
+        assert entry["report_hash"] == report_digest(binding.envelope)
+        assert entry["artifact"]["sha256"] == sha256
+        assert entry["artifact"]["size"] == artifact_path.stat().st_size
+        assert entry["attachment"]["sha256"] == sha256
+        assert entry["attachment"]["byte_length"] == artifact_path.stat().st_size
+        assert entry["attachment"]["filename"] == artifact_path.name
+    state = load_gmail_state(state_path)
+    assert state.authorization_count == 1
+    assert state.pilot_run_count == 1
+    assert state.last_send_status == "Sent"
 
 
 def test_build_reporting_wires_project_gmail_adapters(
@@ -1408,6 +1723,8 @@ def test_deferred_llm_returns_partial_with_deferred_work(tmp_path: Path) -> None
     assert entry["error_details"]["http_status"] == 429
 
     commit(connection)
+    assert dependencies is not None
+    assert dependencies.run_checkpoint_repository is not None
     stored = dependencies.run_checkpoint_repository.get("run-deferred-partial")
     assert stored is not None
     assert stored["status"] == "Partial"
@@ -1578,6 +1895,8 @@ def test_deferred_run_resumes_with_a_new_attempt_after_the_reset(tmp_path: Path)
     )
     assert first.status == "Partial"
     assert len(first.coverage["deferred_llm_calls"]) == 1
+    assert dependencies is not None
+    assert dependencies.ledger is not None
 
     for call in dependencies.ledger.calls.values():
         if call.status == "DEFERRED":
@@ -2062,6 +2381,8 @@ def test_runner_accepts_supplied_verification_attempts_after_identity_resolution
     )
     assert first_code == 3
     assert first["status"] == "Partial"
+    assert dependencies is not None
+    assert dependencies.ledger is not None
     opportunity_id = first["result"]["evaluations"][0]["opportunity_id"]
 
     second, second_code = run_request(

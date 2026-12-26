@@ -61,6 +61,7 @@ CLASSIFICATIONS = {
 
 EXPERIENCE_CONTEXTS = {
     "EMPLOYMENT",
+    "ENTREPRENEURSHIP",
     "PROJECT",
     "EDUCATION",
     "TRAINING",
@@ -117,6 +118,8 @@ _RESUME_SECTIONS = {
     "employment",
     "work experience",
     "projects",
+    "entrepreneurship",
+    "business ventures",
     "education",
     "certifications",
     "training",
@@ -132,6 +135,8 @@ _SECTION_CONTEXTS = {
     "employment": "EMPLOYMENT",
     "work experience": "EMPLOYMENT",
     "projects": "PROJECT",
+    "entrepreneurship": "ENTREPRENEURSHIP",
+    "business ventures": "ENTREPRENEURSHIP",
     "education": "EDUCATION",
     "certifications": "TRAINING",
     "training": "TRAINING",
@@ -246,6 +251,14 @@ ATS_ASSESSMENT_REQUIRED_KEYS = {
 
 ATS_ASSESSMENT_ALLOWED_KEYS = ATS_ASSESSMENT_REQUIRED_KEYS | {
     "document_inspection"
+}
+
+DOCUMENT_INSPECTION_ALLOWED_KEYS = {
+    "input_format",
+    "inspected",
+    "parser_tested",
+    "structure_metadata",
+    "limitations",
 }
 
 ATS_FINDING_REQUIRED_KEYS = {
@@ -370,6 +383,7 @@ class AnalysisResult:
     recommendations: list[RecommendationRecord]
     warnings: list[str]
     ats_assessment: AtsAssessment | None = None
+    opportunity_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -451,6 +465,22 @@ def _add_evidence(
     )
 
 
+def _professional_history_context(entry: Mapping[str, Any]) -> str:
+    explicit = str(
+        entry.get("experience_context") or entry.get("experience_type") or ""
+    ).strip().upper()
+    if explicit in EXPERIENCE_CONTEXTS:
+        return explicit
+    role = str(entry.get("role") or "")
+    if re.search(
+        r"\b(founder|co[ -]?founder|entrepreneur|business owner|self[ -]?employed|proprietor)\b",
+        role,
+        re.IGNORECASE,
+    ):
+        return "ENTREPRENEURSHIP"
+    return "EMPLOYMENT"
+
+
 def _add_profile_evidence(
     records: list[EvidenceRecord],
     data: Mapping[str, Any],
@@ -463,12 +493,14 @@ def _add_profile_evidence(
     for entry in background.get("professional_history") or []:
         if not isinstance(entry, Mapping):
             continue
+        experience_context = _professional_history_context(entry)
         organization = str(entry.get("organization") or "").strip()
         role = str(entry.get("role") or "").strip()
         start = str(entry.get("start_date") or "").strip()
         end = str(entry.get("end_date") or "").strip()
         parts = [part for part in (organization, role) if part]
-        claim = "Employment: " + " — ".join(parts) if parts else "Employment entry"
+        label = "Entrepreneurship" if experience_context == "ENTREPRENEURSHIP" else "Employment"
+        claim = f"{label}: " + " — ".join(parts) if parts else f"{label} entry"
         if start or end:
             claim += f" ({start}–{end})"
         _add_evidence(
@@ -477,7 +509,7 @@ def _add_profile_evidence(
             claim=claim,
             source_type="CANDIDATE_PROFILE",
             source_reference=f"{source}: background.professional_history",
-            experience_context="EMPLOYMENT",
+            experience_context=experience_context,
         )
 
         for item in entry.get("responsibilities") or []:
@@ -488,7 +520,7 @@ def _add_profile_evidence(
                     claim=item.strip(),
                     source_type="CANDIDATE_PROFILE",
                     source_reference=f"{source}: background.professional_history.responsibilities",
-                    experience_context="EMPLOYMENT",
+                    experience_context=experience_context,
                 )
         for item in entry.get("achievements") or []:
             if isinstance(item, str) and item.strip():
@@ -498,7 +530,7 @@ def _add_profile_evidence(
                     claim=item.strip(),
                     source_type="CANDIDATE_PROFILE",
                     source_reference=f"{source}: background.professional_history.achievements",
-                    experience_context="EMPLOYMENT",
+                    experience_context=experience_context,
                 )
 
     technical = data.get("technical_capabilities")
@@ -716,6 +748,21 @@ def _add_resume_evidence(
         )
 
 
+def _opportunity_ids(opportunities: Sequence[Mapping[str, Any]]) -> list[str]:
+    identifiers: list[str] = []
+    for index, opportunity in enumerate(opportunities, 1):
+        if not isinstance(opportunity, Mapping):
+            raise ResumeCoreError(f"opportunities[{index - 1}] must be a mapping")
+        value = opportunity.get("opportunity_id")
+        if value is None or not str(value).strip():
+            continue
+        identifier = str(value).strip()
+        if identifier in identifiers:
+            raise ResumeCoreError(f"duplicate opportunity_id in Resume Intelligence scope: {identifier}")
+        identifiers.append(identifier)
+    return identifiers
+
+
 def _add_opportunity_evidence(
     records: list[EvidenceRecord],
     opportunities: Sequence[Mapping[str, Any]],
@@ -755,6 +802,10 @@ def _add_opportunity_evidence(
                 for line in description.splitlines()
                 if line.strip()
             ]
+        opportunity_id = str(opportunity.get("opportunity_id") or "").strip()
+        opportunity_location = (
+            f"opportunity_id={opportunity_id}; " if opportunity_id else ""
+        )
         for requirement_index, requirement in enumerate(requirements, 1):
             if not isinstance(requirement, str) or not requirement.strip():
                 continue
@@ -766,7 +817,9 @@ def _add_opportunity_evidence(
                 claim=f"{prefix}: {requirement}",
                 source_type=source_type,
                 source_reference=source_reference,
-                source_location=f"requirement {requirement_index}",
+                source_location=(
+                    f"{opportunity_location}requirement {requirement_index}"
+                ),
                 classification=classification,
                 experience_context="UNKNOWN",
                 confidence="Medium",
@@ -826,12 +879,150 @@ def _find_numeric_conflicts(
     return conflicts
 
 
+def _employer_intelligence_prompt(
+    opportunities: Sequence[Mapping[str, Any]],
+) -> str:
+    """Describe external employer research as read-only context, not evidence."""
+
+    entries: list[str] = []
+    for index, opportunity in enumerate(opportunities, 1):
+        if not isinstance(opportunity, Mapping):
+            continue
+        intelligence = opportunity.get("employer_intelligence")
+        if not isinstance(intelligence, Mapping) or not intelligence.get("available"):
+            continue
+        links = intelligence.get("links")
+        if not isinstance(links, list) or not links:
+            continue
+        link = next(
+            (
+                item
+                for item in links
+                if isinstance(item, Mapping) and item.get("is_primary")
+            ),
+            links[0],
+        )
+        if not isinstance(link, Mapping):
+            continue
+        evidence = link.get("employer_evidence")
+        if not isinstance(evidence, Mapping):
+            evidence = {}
+        title = str(
+            opportunity.get("job_title")
+            or opportunity.get("title")
+            or f"Opportunity {index}"
+        ).strip()
+        company = str(opportunity.get("company") or "").strip()
+        source_urls = evidence.get("source_urls") or link.get("source_urls") or []
+        if not isinstance(source_urls, list):
+            source_urls = []
+        source_details = link.get("source_details") or evidence.get("source_details") or []
+        if not isinstance(source_details, list):
+            source_details = []
+        formatted_sources: list[str] = []
+        for detail in source_details:
+            if not isinstance(detail, Mapping):
+                continue
+            source_type = str(detail.get("source_type") or "unspecified source type").strip()
+            source_title = str(detail.get("title") or "untitled source").strip()
+            source_url = str(detail.get("url") or "URL not supplied").strip()
+            source_notes = str(detail.get("notes") or "").strip()
+            formatted_sources.append(
+                f"{source_type}: {source_title} — {source_url}"
+                + (f" ({source_notes})" if source_notes else "")
+            )
+        limitations = evidence.get("limitations") or link.get("limitations") or []
+        if not isinstance(limitations, list):
+            limitations = []
+        limitations = [str(item) for item in limitations if str(item).strip()]
+        uncertainty = str(
+            evidence.get("uncertainty") or link.get("uncertainty") or ""
+        ).strip()
+        research_status = (
+            str(evidence.get("research_status") or link.get("research_status") or "unknown").strip()
+        )
+        attribution = str(evidence.get("attribution") or link.get("attribution") or "Unknown").strip()
+        job_titles = evidence.get("job_titles") or link.get("job_titles") or []
+        if not isinstance(job_titles, list):
+            job_titles = []
+        job_titles = [str(item) for item in job_titles if str(item).strip()]
+        updated_at = (
+            str(evidence.get("updated_at") or link.get("updated_at") or "not supplied").strip()
+        )
+        role_match = str(link.get("role_match") or "not established").strip()
+        access_values = [
+            value
+            for value in (
+                link.get("accessed_at"),
+                (evidence.get("research_metadata") or {}).get("accessed_at")
+                if isinstance(evidence.get("research_metadata"), Mapping)
+                else None,
+            )
+            if value not in (None, "")
+        ]
+        if access_values:
+            access_text = ", ".join(str(value) for value in access_values)
+        else:
+            access_text = (
+                "not supplied by the retrieval tool; intentionally omitted "
+                "(all source accessed_at values are null)"
+            )
+        research_metadata = evidence.get("research_metadata")
+        if not isinstance(research_metadata, Mapping):
+            research_metadata = {}
+        research_started = str(
+            research_metadata.get("research_started_at")
+            or link.get("started_at")
+            or "not supplied"
+        ).strip()
+        research_completed = str(
+            research_metadata.get("research_completed_at")
+            or link.get("completed_at")
+            or "not supplied"
+        ).strip()
+        lines = [
+            f"### Opportunity {index}: {title} @ {company or 'Unknown employer'}",
+            f"- Employer name/attribution: {str(link.get('name') or 'Unknown').strip()} "
+            f"(attribution: {attribution or 'Unknown'}).",
+            f"- Research status: {research_status or 'unknown'}.",
+            f"- Job titles in employer research: "
+            f"{', '.join(job_titles) if job_titles else 'none supplied'}.",
+            f"- Source URLs: {', '.join(source_urls) if source_urls else 'none supplied'}.",
+            f"- Research updated at: {updated_at}.",
+            f"- Research started/completed: {research_started} / {research_completed}.",
+            f"- Source access timestamps: {access_text}.",
+            f"- Role match: {role_match}.",
+            f"- Uncertainty: {uncertainty or 'No uncertainty statement was supplied.'}",
+        ]
+        for source in formatted_sources:
+            lines.append(f"- Source detail: {source}")
+        for limitation in limitations:
+            lines.append(f"- Limitation: {limitation}")
+        lines.append(
+            "- Treatment: External employer research only. It is not candidate "
+            "evidence and not a job requirement. Do not cite it as candidate "
+            "qualifications, employment history, skills, or responsibilities, "
+            "and do not use it to fill candidate-evidence gaps. It does not "
+            "override the job description or candidate evidence."
+        )
+        entries.append("\n".join(lines))
+    if not entries:
+        return ""
+    return (
+        "\n\nExternal Employer Intelligence Context "
+        "(external, uncertain; read-only):\n"
+        + "\n\n".join(entries)
+        + "\n\n"
+    )
+
+
 def _build_prompt(
     evidence: Sequence[EvidenceRecord],
     allowed_targets: Sequence[str],
     input_format: str = "PLAIN_TEXT",
     document_structure: Mapping[str, Any] | None = None,
     level: str = LEVEL,
+    employer_prompt: str = "",
 ) -> str:
     evidence_json = json.dumps(
         [asdict(record) for record in evidence],
@@ -841,9 +1032,6 @@ def _build_prompt(
     targets = "\n".join(f"- {target}" for target in allowed_targets) or "- (none)"
     if input_format == "PLAIN_TEXT":
         document_prompt = ""
-        format_schema = (
-            "- input_format: PLAIN_TEXT (this core only accepts plain text)"
-        )
         formatting_types = "- FORMATTING_PARSING: NOT_ASSESSABLE only"
         formatting_rule = (
             "17. For FORMATTING_PARSING, plain-text input must include a "
@@ -870,10 +1058,6 @@ def _build_prompt(
             "Use this metadata for STRUCTURE and FORMATTING_PARSING "
             "observations only. It is not an ATS parser result. Do not "
             "claim visual details that are not present in the metadata.\n"
-        )
-        format_schema = (
-            f"- input_format: {input_format} (extracted document; "
-            "structure metadata supplied)"
         )
         formatting_types = (
             "- FORMATTING_PARSING: ASSESSED or PARTIAL when the supplied "
@@ -911,33 +1095,52 @@ def _build_prompt(
     return f"""You are the {level} Resume Intelligence analysis core.
 
 Use only the evidence records below. Do not create, invent, or modify evidence.
-Return one JSON object with exactly these keys:
+Each evidence record's `experience_context` is one of EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, EDUCATION, TRAINING, TRANSFERABLE, or UNKNOWN. Preserve that classification; do not relabel one context as another.
+Return one JSON object with exactly three top-level keys and no others:
 {{"schema_version": "{SCHEMA_VERSION}", "recommendations": [...], "ats": {{...}}}}
 
-The `ats` object is a separate cross-cutting assessment, not a recommendation category:
-- schema_version: "1"
-- target_roles_or_specialisations: non-empty array; every value must be in the allowed list below
-- requirement_evidence_ids: job/market evidence IDs used for ATS scope; may be empty for general-readability-only assessment
-- basis: EVALUATED_JOBS or GENERAL_READABILITY_ONLY
-- input_format: {format_schema}
-- parser_tested: false (do not claim parser testing)
-{document_prompt}- findings: non-empty array; each finding contains:
-  - finding_id: stable non-empty string
-  - dimension: KEYWORD_TERMINOLOGY, RESPONSIBILITIES_ACHIEVEMENTS, STRUCTURE, or FORMATTING_PARSING
-  - finding_type: dimension-specific value listed below
-  - requirement_evidence_ids: job/market evidence IDs; required for keyword findings
-  - resume_evidence_ids: candidate/resume/profile evidence IDs
-  - claims: optional array of claim objects with exactly claim_id, text, and evidence_ids. Each text must be a verbatim quote from exactly one referenced evidence record. Claims are the only factual content. Leave claims empty for NOT_ASSESSABLE, EVIDENCE_INSUFFICIENT, or AWAITING_CONFIRMATION findings; any included claim must still be verbatim.
-  - term_or_phrase: keyword dimension only; must appear in requirement evidence
-  - section: structure dimension only; must be an observed heading in resume evidence
-  - candidate_support: SUPPORTED_DIRECT_EMPLOYMENT, SUPPORTED_PROJECT_ONLY, SUPPORTED_TRAINING_ONLY, PARTIAL_CONTEXT_LIMIT, EVIDENCE_INSUFFICIENT, AWAITING_CONFIRMATION, or NOT_APPLICABLE
-  - candidate_confirmation_required: boolean
-  - candidate_confirmation_question: required when candidate_confirmation_required is true
-  - confidence: High, Medium, or Low
-  - uncertainty: optional uncertainty text
-  - established_vs_inference: ESTABLISHED, INFERRED, or MIXED
-  - related_recommendation_ids: optional existing recommendation IDs
-  - document_inspection: optional for DOCX/PDF; include input_format, inspected true, parser_tested false, the supplied structure metadata, and limitations stating document inspection only and no ATS parser was run. Omit for PLAIN_TEXT.
+The response MUST be one JSON value. Do not return markdown, code fences, prose, comments, or any text before or after the JSON. Do not add extra closing braces. The entire response must parse with a standard JSON parser.
+
+The `ats` object is a separate cross-cutting assessment, not a recommendation category. It MUST contain exactly these keys and no others:
+- schema_version: string, exactly "1" (required)
+- target_roles_or_specialisations: non-empty array of strings; every value must be in the allowed list below (required)
+- requirement_evidence_ids: array of job/market evidence IDs; may be empty for general-readability-only assessment (required)
+- basis: string, exactly "EVALUATED_JOBS" or "GENERAL_READABILITY_ONLY" (required)
+- input_format: string, exactly "{input_format}" (required)
+- parser_tested: boolean, exactly false (do not claim parser testing) (required)
+- findings: non-empty array of ATS finding objects (required)
+- document_inspection: optional object, ONLY for DOCX/PDF; when present it MUST be an object with exactly these keys:
+    {{
+      "input_format": "{input_format}",
+      "inspected": true,
+      "parser_tested": false,
+      "structure_metadata": <the exact supplied structure metadata object>,
+      "limitations": "Document inspection only; no ATS parser was run."
+    }}
+  Omit this key entirely for PLAIN_TEXT. Do not put document_inspection, input_format, inspected, parser_tested, structure_metadata, header_footer_text, heading_count, image_count, page_count, page_size, paragraph_count, section_count, table_count, or limitations inside any finding.
+
+{document_prompt}
+Each ATS finding MUST contain only these allowed keys; the first seven are required:
+- finding_id: non-empty string (required)
+- dimension: one of KEYWORD_TERMINOLOGY, RESPONSIBILITIES_ACHIEVEMENTS, STRUCTURE, or FORMATTING_PARSING (required)
+- finding_type: dimension-specific value listed below (required)
+- candidate_support: one of SUPPORTED_DIRECT_EMPLOYMENT, SUPPORTED_PROJECT_ONLY, SUPPORTED_TRAINING_ONLY, PARTIAL_CONTEXT_LIMIT, EVIDENCE_INSUFFICIENT, AWAITING_CONFIRMATION, or NOT_APPLICABLE (required)
+- candidate_confirmation_required: boolean (required)
+- confidence: "High", "Medium", or "Low" (required)
+- established_vs_inference: one of ESTABLISHED, INFERRED, or MIXED (required)
+- requirement_evidence_ids: array of job/market evidence IDs; optional; required for KEYWORD_TERMINOLOGY
+- resume_evidence_ids: array of candidate/resume/profile evidence IDs; optional
+- claims: array of claim objects; optional; leave empty for NOT_ASSESSABLE, EVIDENCE_INSUFFICIENT, or AWAITING_CONFIRMATION
+- term_or_phrase: string; keyword dimension only
+- section: string; structure dimension only
+- candidate_confirmation_question: string; required when candidate_confirmation_required is true
+- uncertainty: string; optional
+- related_recommendation_ids: array of existing recommendation IDs; optional
+
+Each claim MUST contain exactly these keys:
+- claim_id: non-empty string
+- text: non-empty verbatim quote from exactly one evidence record referenced by evidence_ids
+- evidence_ids: non-empty array of valid evidence IDs
 
 Allowed finding_type values:
 - KEYWORD_TERMINOLOGY: ALIGNED, TERMINOLOGY_GAP, PARTIAL_CONTEXT_LIMIT, EVIDENCE_INSUFFICIENT, AWAITING_CONFIRMATION
@@ -945,25 +1148,27 @@ Allowed finding_type values:
 - STRUCTURE: CONSISTENT, ORGANIZATION_OBSERVATION, HEADING_CONSISTENCY_OBSERVATION, BURIED_CONTENT_OBSERVATION, REPETITION_OBSERVATION, MIXED_CONTEXT_OBSERVATION, NOT_ASSESSABLE
 - FORMATTING_PARSING: {formatting_types}
 
-Each recommendation must contain exactly these keys:
-- recommendation_id: stable non-empty string
-- category: one of UNDERREPRESENTED_EXPERIENCE, UNVERIFIED_MISSING_EVIDENCE, TRANSFERABLE_STRENGTHS, DEVELOPMENT_GAP
-- priority: HIGH, MEDIUM, or DEVELOPMENT_OPPORTUNITY
-- relevant_section: resume section or location
+Each recommendation MUST contain these required keys and no others; it MAY also contain these optional keys:
+Required:
+- recommendation_id: non-empty string
+- category: one of UNDERREPRESENTED_EXPERIENCE, UNVERIFIED_MISSING_EVIDENCE, TRANSFERABLE_STRENGTHS, or DEVELOPMENT_GAP
+- priority: one of HIGH, MEDIUM, or DEVELOPMENT_OPPORTUNITY
+- relevant_section: non-empty string (resume section or location)
 - evidence_ids: non-empty array of valid evidence IDs from the evidence records
-- issue_or_opportunity: controlled issue-type code: UNDERREPRESENTED_EVIDENCE, MISSING_EVIDENCE, TRANSFERABLE_STRENGTH, or DEVELOPMENT_GAP. Do not put prose here.
-- claims: non-empty array of claim objects, each with exactly claim_id, text, and evidence_ids. text must be a verbatim quote from exactly one evidence record referenced by the claim. Do not paraphrase, summarize, or combine records. Claims are the only factual content.
-- suggested_wording: optional; must be a verbatim quote from a single candidate/resume/profile evidence record. Leave empty for UNVERIFIED_MISSING_EVIDENCE and DEVELOPMENT_GAP.
-- target_roles_or_specialisations: non-empty array; every value must be in the allowed list below
-- ats_market_relevance: optional; comma/semicolon-separated keywords only when supported by requirement evidence
-- requirement_evidence_ids: optional array of job/market evidence IDs; required for DEVELOPMENT_GAP and when ats_market_relevance is non-empty
-- rationale: one controlled rationale code: EVIDENCE_DOCUMENTED, CANDIDATE_SUPPLEMENTED, PROJECT_DEMONSTRATED, MARKET_REQUIREMENT, EXPLICIT_LIMITATION, MARKET_REQUIREMENT_AND_LIMITATION, or CANDIDATE_CONFIRMATION_REQUIRED. Do not put prose here.
-- gap_capability: required for DEVELOPMENT_GAP; the specific capability the gap concerns
-- confidence: High, Medium, or Low
-- uncertainty: optional uncertainty text
-- candidate_confirmation_question: required when candidate_confirmation_required is true
-- established_vs_inference: ESTABLISHED, INFERRED, or MIXED
+- issue_or_opportunity: one of UNDERREPRESENTED_EVIDENCE, MISSING_EVIDENCE, TRANSFERABLE_STRENGTH, or DEVELOPMENT_GAP; do not put prose here
+- claims: non-empty array of claim objects; each claim has exactly claim_id, text, and evidence_ids; text must be a verbatim quote from exactly one evidence record referenced by the claim; do not paraphrase, summarize, or combine records; claims are the only factual content
+- rationale: one of EVIDENCE_DOCUMENTED, CANDIDATE_SUPPLEMENTED, PROJECT_DEMONSTRATED, MARKET_REQUIREMENT, EXPLICIT_LIMITATION, MARKET_REQUIREMENT_AND_LIMITATION, or CANDIDATE_CONFIRMATION_REQUIRED; do not put prose here
+- confidence: "High", "Medium", or "Low"
+- established_vs_inference: one of ESTABLISHED, INFERRED, or MIXED
 - candidate_confirmation_required: boolean
+Optional:
+- suggested_wording: string; must be a verbatim quote from a single candidate/resume/profile evidence record; leave empty for UNVERIFIED_MISSING_EVIDENCE and DEVELOPMENT_GAP
+- target_roles_or_specialisations: optional array; required non-empty for TRANSFERABLE_STRENGTHS and DEVELOPMENT_GAP; omit for UNVERIFIED_MISSING_EVIDENCE when no target role is supported; every value must be in the allowed list below
+- ats_market_relevance: string of comma/semicolon-separated keywords only when supported by requirement evidence
+- requirement_evidence_ids: array of job/market evidence IDs; required for DEVELOPMENT_GAP and when ats_market_relevance is non-empty
+- uncertainty: string; optional
+- candidate_confirmation_question: string; required when candidate_confirmation_required is true
+- gap_capability: string; required for DEVELOPMENT_GAP; the specific capability the gap concerns
 
 Rules:
 1. Every factual recommendation must reference supplied evidence IDs. Unknown IDs are invalid.
@@ -971,23 +1176,38 @@ Rules:
 3. Distinguish established fact from inference. Use ESTABLISHED only when all referenced evidence is directly documented, candidate-supplemented, project-demonstrated, or externally verified and no inference is required. Otherwise use INFERRED or MIXED.
 4. For UNVERIFIED_MISSING_EVIDENCE, leave suggested_wording empty, set candidate_confirmation_required true, provide a candidate_confirmation_question, and do not use ESTABLISHED.
 5. For DEVELOPMENT_GAP, require gap_capability, at least one job/market requirement evidence, and at least one candidate/resume/profile evidence that explicitly states absence or a limitation for that same capability. Do not treat missing documentation, an omitted skill, or an unrelated statement as proof that the candidate lacks the capability. If only missing evidence exists, use UNVERIFIED_MISSING_EVIDENCE or omit the recommendation.
-6. For TRANSFERABLE_STRENGTHS, stay within the chosen career field and evidence-supported adjacent specialisations. Do not recommend unrelated fields.
-7. suggested_wording must be a verbatim quote from a single candidate/resume/profile evidence record. Do not paraphrase, combine records, add achievements, dates, or metrics, or introduce stronger language.
-8. ATS/market keywords in ats_market_relevance must appear in the referenced requirement evidence.
-9. Do not invent achievements, dates, metrics, qualifications, or responsibilities.
-10. If the evidence does not justify a recommendation, return an empty recommendations array. Do not fill the report with edits.
-11. Return valid JSON only. Do not return markdown, code fences, or prose.
-12. ATS findings are separate from recommendation categories. Do not create a fifth recommendation category; use related_recommendation_ids only to link an ATS observation to an existing recommendation.
-13. Use SUPPORTED_DIRECT_EMPLOYMENT only when all cited candidate evidence is direct employment. Use SUPPORTED_PROJECT_ONLY only when all is project-only; SUPPORTED_TRAINING_ONLY only when all is training-only; PARTIAL_CONTEXT_LIMIT for mixed/unknown/education/transferable contexts. Do not treat project or training evidence as direct employment.
-14. For KEYWORD_TERMINOLOGY, the term must appear in requirement evidence. ALIGNED and PARTIAL_CONTEXT_LIMIT require candidate evidence containing the term. TERMINOLOGY_GAP requires candidate capability evidence but not the missing term, must be inferred or mixed, and requires a candidate-confirmation question. EVIDENCE_INSUFFICIENT must not cite candidate evidence and requires a candidate-confirmation question. Missing terminology is a terminology gap only; it is not a development gap or a skills-gap proof.
-15. For RESPONSIBILITIES_ACHIEVEMENTS, cite resume evidence. An unmentioned outcome is OUTCOME_EVIDENCE_INSUFFICIENT or NEEDS_CONFIRMATION, not proof that the candidate lacks the experience or a DEVELOPMENT_GAP. Do not invent metrics, dates, responsibilities, or stronger claims.
-16. For STRUCTURE, use explicit section observations only when headings are present; the section must be an observed heading in resume evidence. If headings are absent, ambiguous, or the input is partial, use NOT_ASSESSABLE with no evidence or claims. Do not infer visual layout or page organization.
-17. {formatting_rule}
-18. Inferred, evidence-insufficient, awaiting-confirmation, and needs-confirmation findings require candidate_confirmation_required true and a candidate_confirmation_question.
-19. Do not return an ATS score, screening probability, passing guarantee, or parser claim.
-20. Preserve all existing recommendation safeguards and evidence rules above. The ats object is the cross-cutting assessment; ats_market_relevance remains optional and candidate-supported only.
-21. {final_rule}
-22. {level_specific}
+6. For TRANSFERABLE_STRENGTHS, stay within the chosen career field and evidence-supported adjacent specialisations. Do not recommend unrelated fields. Every cited candidate evidence record must have experience_context EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, or TRANSFERABLE. Keep ENTREPRENEURSHIP distinct from professional employment: it may support a transferable-strength recommendation only when explicitly labeled as entrepreneurship, and must never be described as professional employment or professional technical tenure. Never cite candidate evidence with TRAINING, EDUCATION, UNKNOWN, or a mixed context for this category; use a different supported category or omit the recommendation. If the only candidate evidence is TRAINING, EDUCATION, or UNKNOWN, do not emit a TRANSFERABLE_STRENGTHS recommendation; use UNVERIFIED_MISSING_EVIDENCE with candidate confirmation true or omit it.
+7. Every recommendation with established_vs_inference INFERRED or MIXED MUST set candidate_confirmation_required to true and provide a non-empty candidate_confirmation_question. Every recommendation marked ESTABLISHED MUST be supported only by directly documented, candidate-supplemented, project-demonstrated, or externally verified evidence, without inference. Do not emit an INFERRED/MIXED recommendation with candidate_confirmation_required false or an empty question; if you cannot satisfy both, omit the recommendation.
+8. suggested_wording must be a verbatim quote from a single candidate/resume/profile evidence record. Do not paraphrase, combine records, add achievements, dates, or metrics, or introduce stronger claims.
+9. ATS/market keywords in ats_market_relevance must appear in the referenced requirement evidence.
+10. Do not invent achievements, dates, metrics, qualifications, or responsibilities.
+11. For UNVERIFIED_MISSING_EVIDENCE, target_roles_or_specialisations may be omitted when no target role is supported; that is a valid uncertainty/insufficient-evidence representation. Do not invent a role to satisfy a required-field error. Other recommendation categories require at least one allowed target.
+12. If the evidence does not justify a recommendation, return an empty recommendations array. Do not fill the report with edits.
+13. Return valid JSON only. Do not return markdown, code fences, or prose.
+14. ATS findings are separate from recommendation categories. Do not create a fifth recommendation category; use related_recommendation_ids only to link an ATS observation to an existing recommendation.
+15. Use SUPPORTED_DIRECT_EMPLOYMENT only when all cited candidate evidence is professional employment. Use SUPPORTED_PROJECT_ONLY only when all is project-only; SUPPORTED_TRAINING_ONLY only when all is training-only; PARTIAL_CONTEXT_LIMIT for mixed, unknown, education, entrepreneurship, or transferable contexts. Never treat entrepreneurship, projects, internships, or training as professional IT employment or direct professional employment.
+16. For KEYWORD_TERMINOLOGY, the term must appear in requirement evidence. ALIGNED and PARTIAL_CONTEXT_LIMIT require candidate evidence containing the term. TERMINOLOGY_GAP requires candidate capability evidence but not the missing term, must be inferred or mixed, and requires a candidate-confirmation question. EVIDENCE_INSUFFICIENT must not cite candidate evidence and requires a candidate-confirmation question. Missing terminology is a terminology gap only; it is not a development gap or a skills-gap proof.
+17. For RESPONSIBILITIES_ACHIEVEMENTS, cite resume evidence. An unmentioned outcome is OUTCOME_EVIDENCE_INSUFFICIENT or NEEDS_CONFIRMATION, not proof that the candidate lacks the experience or a DEVELOPMENT_GAP. Do not invent metrics, dates, responsibilities, or stronger claims.
+18. For STRUCTURE, use explicit section observations only when headings are present; the section must be an observed heading in resume evidence. If headings are absent, ambiguous, or the input is partial, use NOT_ASSESSABLE with no evidence or claims. Do not infer visual layout or page organization.
+19. {formatting_rule}
+20. Inferred, evidence-insufficient, awaiting-confirmation, and needs-confirmation ATS findings require candidate_confirmation_required true and a candidate_confirmation_question.
+21. Do not return an ATS score, screening probability, passing guarantee, or parser claim.
+22. Preserve all existing recommendation safeguards and evidence rules above. The ats object is the cross-cutting assessment; ats_market_relevance remains optional and candidate-supported only.
+23. {final_rule}
+24. {level_specific}
+25. Employer Intelligence is external, uncertain context. It is not candidate evidence and not a job requirement. Do not cite it in evidence_ids, claims, issue_or_opportunity, rationale, or as a substitute for job/market requirement evidence. Do not present employer names, job titles, source URLs, or research findings as candidate qualifications. Use it only as labeled external context; if it affects uncertainty, say so without treating it as established candidate fact.
+
+{employer_prompt}Response self-check before finalizing:
+1. The entire response is one JSON object with exactly three top-level keys.
+2. ats contains only the keys above; findings is a non-empty array; document_inspection appears only under ats for DOCX/PDF and is omitted for PLAIN_TEXT.
+3. No finding contains document_inspection or any key not listed for findings.
+4. Every recommendation contains only required/optional keys; every claim has exactly claim_id/text/evidence_ids.
+5. The response contains no markdown, code fences, prose, comments, or trailing text, and has balanced braces.
+6. Re-parse the entire response as JSON before finalizing.
+7. No TRANSFERABLE_STRENGTHS recommendation cites TRAINING, EDUCATION, UNKNOWN, or mixed-context evidence; every cited candidate evidence record must have a context from EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, or TRANSFERABLE. Keep entrepreneurship distinct from professional employment in claims and analysis.
+8. No INFERRED or MIXED recommendation has candidate_confirmation_required false or an empty candidate_confirmation_question; otherwise omit it.
+9. document_inspection, when present, is an object directly under ats with exactly input_format, inspected, parser_tested, structure_metadata, and limitations; it is never a finding key.
+10. Every evidence_id in every recommendation and claim exists in the supplied evidence records and is of an allowed source/context for that category.
 
 Allowed target roles/specialisations:
 {targets}
@@ -1229,6 +1449,47 @@ def _parse_ats_finding(raw: Mapping[str, Any], index: int) -> AtsFinding:
     )
 
 
+def _validate_document_inspection(
+    inspection: Mapping[str, Any],
+    input_format: str,
+) -> None:
+    unknown = set(inspection) - DOCUMENT_INSPECTION_ALLOWED_KEYS
+    if unknown:
+        raise AnalysisValidationError(
+            f"ats.document_inspection has unknown keys: {sorted(unknown)}"
+        )
+    missing = DOCUMENT_INSPECTION_ALLOWED_KEYS - set(inspection)
+    if missing:
+        raise AnalysisValidationError(
+            f"ats.document_inspection missing keys: {sorted(missing)}"
+        )
+    if inspection["input_format"] != input_format:
+        raise AnalysisValidationError(
+            "ats.document_inspection.input_format must match ats.input_format"
+        )
+    if inspection["inspected"] is not True:
+        raise AnalysisValidationError(
+            "ats.document_inspection.inspected must be true"
+        )
+    if inspection["parser_tested"] is not False:
+        raise AnalysisValidationError(
+            "ats.document_inspection.parser_tested must be false"
+        )
+    if not isinstance(inspection["structure_metadata"], Mapping):
+        raise AnalysisValidationError(
+            "ats.document_inspection.structure_metadata must be an object"
+        )
+    limitations = inspection["limitations"]
+    if not isinstance(limitations, str) or not limitations.strip():
+        raise AnalysisValidationError(
+            "ats.document_inspection.limitations must be a non-empty string"
+        )
+    if "no ats parser was run" not in limitations.lower():
+        raise AnalysisValidationError(
+            "ats.document_inspection.limitations must state that no ATS parser was run"
+        )
+
+
 def _parse_ats(raw: Mapping[str, Any]) -> AtsAssessment:
     if not isinstance(raw, Mapping):
         raise AnalysisValidationError("ats must be an object")
@@ -1259,12 +1520,16 @@ def _parse_ats(raw: Mapping[str, Any]) -> AtsAssessment:
             "ats.input_format must be PLAIN_TEXT, DOCX or PDF"
         )
     document_inspection = raw.get("document_inspection")
-    if document_inspection is not None and not isinstance(
-        document_inspection, Mapping
-    ):
+    if input_format == "PLAIN_TEXT" and document_inspection is not None:
         raise AnalysisValidationError(
-            "ats.document_inspection must be an object when present"
+            "ats.document_inspection must be omitted for PLAIN_TEXT input"
         )
+    if document_inspection is not None:
+        if not isinstance(document_inspection, Mapping):
+            raise AnalysisValidationError(
+                "ats.document_inspection must be an object when present"
+            )
+        _validate_document_inspection(document_inspection, input_format)
 
     findings = [_parse_ats_finding(raw_finding, index) for index, raw_finding in enumerate(raw["findings"], 1)]
     return AtsAssessment(
@@ -1314,6 +1579,12 @@ def _parse_recommendations(payload: Mapping[str, Any]) -> list[RecommendationRec
                 f"recommendations[{index}].candidate_confirmation_required must be a boolean"
             )
 
+        category = _text_value(raw, "category", index)
+        if category not in CATEGORIES:
+            raise AnalysisValidationError(
+                f"recommendations[{index}].category must be one of {sorted(CATEGORIES)}"
+            )
+
         evidence_ids = _string_list(
             raw["evidence_ids"],
             f"recommendations[{index}].evidence_ids",
@@ -1326,14 +1597,14 @@ def _parse_recommendations(payload: Mapping[str, Any]) -> list[RecommendationRec
         target_roles = _string_list(
             raw.get("target_roles_or_specialisations", []),
             f"recommendations[{index}].target_roles_or_specialisations",
-            allow_empty=False,
+            allow_empty=(category == "UNVERIFIED_MISSING_EVIDENCE"),
         )
         claims = _parse_claims(raw, index)
 
         recommendations.append(
             RecommendationRecord(
                 recommendation_id=recommendation_id.strip(),
-                category=_text_value(raw, "category", index),
+                category=category,
                 priority=_text_value(raw, "priority", index),
                 relevant_section=_text_value(raw, "relevant_section", index),
                 evidence_ids=evidence_ids,
@@ -1596,10 +1867,12 @@ def _validate_recommendation(
             f"requirement evidence {evidence_id!r} is not a job/market source",
         )
 
-    _require(
-        bool(recommendation.target_roles_or_specialisations),
-        "target_roles_or_specialisations must not be empty",
-    )
+    if recommendation.category != "UNVERIFIED_MISSING_EVIDENCE":
+        _require(
+            bool(recommendation.target_roles_or_specialisations),
+            f"recommendation {recommendation.recommendation_id!r} "
+            "target_roles_or_specialisations must not be empty",
+        )
     allowed = {_norm(target) for target in allowed_targets}
     _require(bool(allowed), "at least one allowed target role/specialisation is required")
     invalid_targets = [
@@ -1658,11 +1931,14 @@ def _validate_recommendation(
     if recommendation.established_vs_inference != "ESTABLISHED":
         _require(
             recommendation.candidate_confirmation_required,
-            "candidate confirmation is required for inferred/mixed recommendations",
+            "candidate confirmation is required for inferred/mixed recommendation "
+            f"{recommendation.recommendation_id!r} "
+            f"({recommendation.established_vs_inference})",
         )
         _require(
             bool(recommendation.candidate_confirmation_question.strip()),
-            "candidate_confirmation_question is required for inferred/mixed recommendations",
+            "candidate_confirmation_question is required for inferred/mixed recommendation "
+            f"{recommendation.recommendation_id!r}",
         )
 
     if recommendation.category == "UNDERREPRESENTED_EXPERIENCE":
@@ -1688,16 +1964,24 @@ def _validate_recommendation(
             "unverified/missing-evidence recommendations require a candidate-confirmation question",
         )
     elif recommendation.category == "TRANSFERABLE_STRENGTHS":
+        allowed_transferable_contexts = {
+            "EMPLOYMENT",
+            "ENTREPRENEURSHIP",
+            "PROJECT",
+            "TRANSFERABLE",
+        }
+        candidate_contexts = {record.experience_context for record in candidate_evidence}
         _require(
-            any(record.source_type in CANDIDATE_EVIDENCE_SOURCES for record in candidate_evidence),
-            "transferable-strength recommendations require resume/profile evidence",
-        )
-        _require(
-            any(
-                record.experience_context in {"EMPLOYMENT", "PROJECT", "TRANSFERABLE"}
+            bool(candidate_evidence)
+            and all(
+                record.experience_context in allowed_transferable_contexts
                 for record in candidate_evidence
             ),
-            "transferable-strength recommendations require employment/project/transferable evidence",
+            "transferable-strength recommendation "
+            f"{recommendation.recommendation_id!r} has unsupported candidate contexts "
+            f"{sorted(candidate_contexts) or ['none']}; every cited candidate record must "
+            "be EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, or TRANSFERABLE. "
+            "TRAINING, EDUCATION, UNKNOWN, or mixed-context evidence cannot support it",
         )
     elif recommendation.category == "DEVELOPMENT_GAP":
         _require(
@@ -1838,7 +2122,7 @@ def _expected_candidate_support(
     finding: AtsFinding,
     evidence_by_id: Mapping[str, EvidenceRecord],
 ) -> str:
-    if finding.dimension in {"STRUCTURE", "FORMATTING_PARSING"}:
+    if finding.finding_type == "NOT_ASSESSABLE" or finding.dimension == "FORMATTING_PARSING":
         return "NOT_APPLICABLE"
     candidate_ids = [
         evidence_id
@@ -2349,6 +2633,7 @@ def build_resume_request(
         input_format=input_format,
         document_structure=document_structure,
         level=level,
+        employer_prompt=_employer_intelligence_prompt(opportunities),
     )
     return {
         "schema_version": "resume.request.v1",
@@ -2356,7 +2641,9 @@ def build_resume_request(
         "candidate_id": candidate_id,
         "resume_reference": resume_reference,
         "input_format": input_format,
+        "document_structure": dict(document_structure or {}),
         "evidence": [asdict(record) for record in evidence],
+        "opportunity_ids": _opportunity_ids(opportunities),
         "allowed_targets": list(allowed_targets),
         "prompt": prompt,
     }
@@ -2378,7 +2665,9 @@ def submit_resume_result(
         "candidate_id",
         "resume_reference",
         "input_format",
+        "document_structure",
         "evidence",
+        "opportunity_ids",
         "allowed_targets",
         "prompt",
     }
@@ -2393,6 +2682,17 @@ def submit_resume_result(
         raise ResumeCoreError("resume request evidence must be an array")
     if not isinstance(request["allowed_targets"], list):
         raise ResumeCoreError("resume request allowed_targets must be an array")
+    if not isinstance(request["document_structure"], Mapping):
+        raise ResumeCoreError("resume request document_structure must be an object")
+    opportunity_ids = request["opportunity_ids"]
+    if (
+        not isinstance(opportunity_ids, list)
+        or any(not isinstance(item, str) or not item.strip() for item in opportunity_ids)
+        or len(set(opportunity_ids)) != len(opportunity_ids)
+    ):
+        raise ResumeCoreError(
+            "resume request opportunity_ids must be unique non-empty strings"
+        )
 
     payload = _parse_completion(completion)
     recommendations = _parse_recommendations(payload)
@@ -2400,6 +2700,12 @@ def submit_resume_result(
     if ats.input_format != request["input_format"]:
         raise AnalysisValidationError(
             "ats.input_format must match the requested resume input format"
+        )
+    if ats.document_inspection is not None and dict(
+        ats.document_inspection.get("structure_metadata", {})
+    ) != dict(request["document_structure"]):
+        raise AnalysisValidationError(
+            "ats.document_inspection.structure_metadata must match the supplied document structure"
         )
     evidence = [EvidenceRecord(**item) for item in request["evidence"]]
     warnings = [message for _, message in _find_numeric_conflicts(evidence)]
@@ -2412,6 +2718,7 @@ def submit_resume_result(
         recommendations=recommendations,
         warnings=warnings,
         ats_assessment=ats,
+        opportunity_ids=list(opportunity_ids),
     )
     _validate_analysis(result, request["allowed_targets"])
     return result
@@ -2474,6 +2781,7 @@ def run_analysis(
         input_format=input_format,
         document_structure=document_structure,
         level=level,
+        employer_prompt=_employer_intelligence_prompt(opportunities),
     )
     completion = model.complete(
         prompt,
@@ -2500,6 +2808,7 @@ def run_analysis(
         recommendations=recommendations,
         warnings=warnings,
         ats_assessment=ats_assessment,
+        opportunity_ids=_opportunity_ids(opportunities),
     )
     _validate_analysis(result, allowed_targets)
     return result

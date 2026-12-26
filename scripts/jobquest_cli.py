@@ -11,15 +11,29 @@ import sys
 from pathlib import Path
 
 try:
-    from . import adaptive_search_planner as planner
-    from . import discovery_orchestrator as discovery
-    from . import planner_config_adapter
-    from . import assessment_workflow, resume_intelligence_workflow
+    from . import (
+        adaptive_search_planner as planner,
+        discovery_orchestrator as discovery,
+        planner_config_adapter,
+        assessment_workflow,
+        career_decision_support,
+        employer_intelligence,
+        jobquest_reporting,
+        resume_intelligence_workflow,
+    )
+    from . import jobquest_db
 except ImportError:
     import adaptive_search_planner as planner
     from scripts import discovery_orchestrator as discovery
     from scripts import planner_config_adapter
-    from scripts import assessment_workflow, resume_intelligence_workflow
+    from scripts import (
+        assessment_workflow,
+        career_decision_support,
+        employer_intelligence,
+        jobquest_reporting,
+        resume_intelligence_workflow,
+    )
+    from scripts import jobquest_db
 
 
 CLI_VERSION = 1
@@ -35,11 +49,17 @@ SUPPORTED_OPERATIONS = {
     "discovery.execute",
     "assessment.prepare",
     "assessment.submit",
+    "assessment.submit_continuation",
     "assessment.status",
     "assessment.finalize",
+    "assessment.reporting_sync",
     "assessment.protect",
+    "career_decision_support.report",
+    "employer_intelligence.persist",
     "resume.prepare",
     "resume.submit",
+    "resume.readback",
+    "database.health",
 }
 
 
@@ -171,7 +191,29 @@ def handle_request(request: dict) -> tuple[dict, int]:
         )
 
     try:
-        if operation in {"planner.initial", "planner.expand"}:
+        if operation == "database.health":
+            if payload:
+                return (
+                    error_response(
+                        "INVALID_REQUEST",
+                        "database.health accepts an empty object only",
+                        request_id,
+                    ),
+                    EXIT_INVALID_REQUEST,
+                )
+            workflow_result = jobquest_db.database_health()
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS
+                if workflow_result.get("ok")
+                else EXIT_INVALID_REQUEST,
+            )
+        elif operation in {"planner.initial", "planner.expand"}:
             config = payload.get("config")
 
             if config is None:
@@ -209,15 +251,75 @@ def handle_request(request: dict) -> tuple[dict, int]:
                     known_tasks=known_tasks,
                 )
 
-        elif operation in {"assessment.prepare", "assessment.submit", "assessment.status", "assessment.finalize", "assessment.protect"}:
+        elif operation == "assessment.reporting_sync":
+            workflow_result = jobquest_reporting.sync_finalized_assessment(payload)
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
+        elif operation in {
+    "assessment.prepare",
+    "assessment.submit",
+    "assessment.submit_continuation",
+    "assessment.status",
+    "assessment.finalize",
+    "assessment.protect",
+}:
             operation_function = {
                 "assessment.prepare": assessment_workflow.prepare_assessment,
                 "assessment.submit": assessment_workflow.submit_assessment,
+                "assessment.submit_continuation": (
+                    assessment_workflow.submit_continuation_assessment
+                ),
                 "assessment.status": assessment_workflow.assessment_status,
                 "assessment.finalize": assessment_workflow.finalize_assessment,
                 "assessment.protect": assessment_workflow.protect_historical_assessments,
             }[operation]
             workflow_result = operation_function(payload)
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
+        elif operation == "career_decision_support.report":
+            workflow_result = career_decision_support.report_career_decision_support(
+                payload
+            )
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
+        elif operation == "employer_intelligence.persist":
+            workflow_result = employer_intelligence.persist_employer_intelligence(
+                payload
+            )
+            return (
+                {
+                    "version": CLI_VERSION,
+                    "request_id": request_id,
+                    "ok": bool(workflow_result.get("ok")),
+                    "result": workflow_result,
+                },
+                EXIT_SUCCESS if workflow_result.get("ok") else EXIT_INVALID_REQUEST,
+            )
+        elif operation == "resume.readback":
+            workflow_result = (
+                resume_intelligence_workflow.read_resume_intelligence(payload)
+            )
             return (
                 {
                     "version": CLI_VERSION,

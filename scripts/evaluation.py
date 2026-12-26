@@ -139,6 +139,167 @@ def derive_recommendation(overall_suitability: str) -> str:
         ) from exc
 
 
+def final_assessment_outcome(recommendation: str, overall_suitability: str) -> str:
+    """Map a finalized detailed evaluation to its canonical outcome."""
+
+    if (
+        recommendation in {"Not Suitable", "Reject", "Not Recommended"}
+        or overall_suitability == "Not Suitable"
+    ):
+        return "NOT_SUITABLE"
+    if (
+        recommendation in {"Recommended", "Strong Match"}
+        or overall_suitability in {"Strong Match", "Match"}
+    ):
+        return "SUITABLE"
+    return "INSUFFICIENT_INFORMATION"
+
+
+def extract_final_missing_information(
+    evidence: Mapping[str, Any] | None,
+) -> list[str]:
+    """Extract explicit missing-evidence statements without inferring gaps.
+
+    Only fields whose contract describes missing information, limitations, or
+    uncertainty are used. A technical ``gaps`` list alone is not missing
+    information: it may be a supported negative finding rather than an
+    information deficit.
+    """
+
+    if not isinstance(evidence, Mapping):
+        return []
+
+    explicit_keys = {
+        "missing_information",
+        "missing_listing_fields",
+        "limitations",
+        "limitation",
+        "uncertainties",
+        "uncertainty",
+        "gaps_and_uncertainties",
+        "job_description_limitations",
+    }
+    incomplete_markers = (
+        "partial",
+        "incomplete",
+        "truncated",
+        "sparse",
+        "unavailable",
+        "not available",
+        "not provided",
+        "not verified",
+        "unknown",
+        "missing",
+        "fragment",
+        "limited",
+    )
+    unavailable_markers = (
+        "unavailable",
+        "auth_failed",
+        "expired",
+        "revoked",
+        "not accessible",
+        "access failed",
+    )
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def text_values(value: Any) -> list[str]:
+        if isinstance(value, str):
+            text = " ".join(value.split())
+            return [text] if text else []
+        if isinstance(value, Mapping):
+            return [text for child in value.values() for text in text_values(child)]
+        if isinstance(value, (list, tuple)):
+            return [text for child in value for text in text_values(child)]
+        return []
+
+    def add(value: Any) -> None:
+        for text in text_values(value):
+            key = text.casefold()
+            if key not in seen:
+                seen.add(key)
+                found.append(text)
+
+    def walk(node: Any, path: tuple[str, ...] = ()) -> None:
+        if isinstance(node, Mapping):
+            for raw_key, value in node.items():
+                key = str(raw_key).casefold()
+                if key in explicit_keys:
+                    add(value)
+                elif key in {"assessment_completeness", "job_description_availability"}:
+                    for text in text_values(value):
+                        if any(marker in text.casefold() for marker in incomplete_markers):
+                            add(text)
+                elif key in {"job_description_available", "description_available"} and value is False:
+                    add("Job-description content is marked unavailable in the persisted evidence.")
+                elif key == "truncated" and value is True and any(
+                    "job_description" in parent or parent == "job"
+                    for parent in path
+                ):
+                    add("The persisted evidence marks the job description as truncated.")
+                elif "resume" in key and any(
+                    marker in key for marker in ("status", "access", "availability")
+                ):
+                    texts = text_values(value)
+                    if any(
+                        marker in text.casefold()
+                        for text in texts
+                        for marker in unavailable_markers
+                    ):
+                        add("Actual resume-document access is marked unavailable in the persisted evidence.")
+                walk(value, (*path, key))
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value, path)
+
+    walk(evidence)
+    return found
+
+
+def _normalized_missing_information(
+    payload: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    *,
+    require_evidence_support: bool,
+) -> list[str]:
+    explicit = payload.get("missing_information", payload.get("missing_info"))
+    supported = (
+        extract_final_missing_information(evidence)
+        if require_evidence_support
+        else []
+    )
+    if explicit is None:
+        supplied: list[str] = []
+    elif not isinstance(explicit, (list, tuple)):
+        raise EvaluationError("missing_information must be a list of strings")
+    else:
+        supplied = []
+        for item in explicit:
+            if not isinstance(item, str) or not item.strip():
+                raise EvaluationError("missing_information must contain non-empty strings")
+            normalized_item = " ".join(item.split())
+            if require_evidence_support and not any(
+                normalized_item.casefold() in source.casefold()
+                or source.casefold() in normalized_item.casefold()
+                for source in supported
+            ):
+                raise EvaluationError(
+                    "missing_information contains a statement unsupported by "
+                    "persisted evaluation evidence"
+                )
+            supplied.append(normalized_item)
+    combined = [*supplied, *supported]
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in combined:
+        normalized = item.casefold()
+        if normalized not in seen:
+            seen.add(normalized)
+            result.append(item)
+    return result
+
+
 def _normalise_codes(value: Any) -> list[str]:
     if value is None:
         return []
@@ -242,6 +403,21 @@ def validate_evaluation_payload(
     evidence = payload.get("evidence")
     if not isinstance(evidence, Mapping):
         raise EvaluationError("evaluation evidence must be an object")
+    missing_information = _normalized_missing_information(
+        payload,
+        evidence,
+        require_evidence_support=stage == "FINAL",
+    )
+    if (
+        stage == "FINAL"
+        and final_assessment_outcome(recommendation, overall)
+        == "INSUFFICIENT_INFORMATION"
+        and not missing_information
+    ):
+        raise EvaluationError(
+            "an INSUFFICIENT_INFORMATION final requires evidence-grounded "
+            "missing_information"
+        )
 
     return {
         "technical_alignment": technical,
@@ -256,6 +432,7 @@ def validate_evaluation_payload(
         "barrier_confidence": payload.get("barrier_confidence") or "",
         "reason_codes": codes,
         "evidence": dict(evidence),
+        "missing_information": missing_information,
         "stage": stage,
     }
 
@@ -400,6 +577,14 @@ def build_evaluation_record(
         ),
         status="complete",
     )
+    missing_information = list(normalized["missing_information"])
+    if missing_information:
+        # EvaluationRecord has no dedicated column; persist the validated,
+        # evidence-grounded list alongside the original model evidence.
+        record.evidence = {
+            **record.evidence,
+            "missing_information": missing_information,
+        }
     if not record.evaluated_at:
         record.evaluated_at = datetime.now(timezone.utc).isoformat()
     return record

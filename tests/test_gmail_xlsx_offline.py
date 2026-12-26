@@ -324,6 +324,7 @@ def test_send_uses_attachment_and_reconciles_once(tmp_path: Path) -> None:
         run_id="run-xlsx",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
 
     assert result.status == "Sent"
@@ -338,6 +339,9 @@ def test_send_uses_attachment_and_reconciles_once(tmp_path: Path) -> None:
     assert entries[0]["event"] == "intent"
     assert entries[1]["event"] == "sent"
     assert entries[1]["message_id"] == "msg-xlsx"
+    for entry in (entries[0], entries[1]):
+        assert entry["authorization_source"] == "per_run"
+        assert entry["authorized"] is True
 
     duplicate = send_gmail_report(
         _report(),
@@ -345,6 +349,7 @@ def test_send_uses_attachment_and_reconciles_once(tmp_path: Path) -> None:
         run_id="run-xlsx",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert duplicate.status == "Reconciled"
     assert sender.calls == 1
@@ -394,7 +399,29 @@ def test_attempt_gmail_denies_unverified_url_without_sending(tmp_path: Path) -> 
         gmail_sender=sender,
         gmail_run_number=1,
         gmail_read_back=sender.read_back,
+        gmail_send_authorized=True,
     )
 
     assert _attempt_gmail(result, dependencies, "run-xlsx", 1, []) == "Denied"
     assert sender.calls == 0
+
+
+def test_attempt_gmail_unauthorized_live_is_disabled_without_side_effects(
+    tmp_path: Path,
+) -> None:
+    state_path = tmp_path / "gmail-state.json"
+    _enabled_state(state_path)
+    sender = _RecordingSender()
+    dependencies = PipelineDependencies(
+        gmail_state_path=str(state_path),
+        gmail_sender=sender,
+        gmail_run_number=1,
+        gmail_read_back=sender.read_back,
+        gmail_send_authorized=False,
+    )
+    before_state = state_path.read_bytes()
+
+    assert _attempt_gmail(_report(), dependencies, "run-xlsx", 1, []) == "Disabled"
+    assert sender.calls == 0
+    assert not gmail_ledger_path(state_path).exists()
+    assert state_path.read_bytes() == before_state

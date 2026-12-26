@@ -32,6 +32,7 @@ from .assessment_work_items import (
     RunCompletionLedger,
     RunProtection,
     RunReconciliation,
+    AssessmentScopeRevision,
 )
 
 
@@ -45,6 +46,168 @@ def _json(value: Any) -> str:
 
 def _dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _append_scope_revision(
+    revisions: dict[tuple[str, int], AssessmentScopeRevision],
+    revision: AssessmentScopeRevision,
+) -> AssessmentScopeRevision:
+    key = (revision.run_id, revision.revision)
+    existing = revisions.get(key)
+    if existing is not None:
+        if existing.to_dict() == revision.to_dict():
+            return existing
+        raise AssessmentRepositoryError("scope revision is immutable")
+    previous = [
+        item for (run_id, _), item in revisions.items() if run_id == revision.run_id
+    ]
+    expected = max((item.revision for item in previous), default=-1) + 1
+    if revision.revision != expected:
+        raise AssessmentRepositoryError("scope revision sequence is not contiguous")
+    if previous and revision.parent_scope_id != max(previous, key=lambda item: item.revision).scope_id:
+        raise AssessmentRepositoryError("scope revision parent does not match history head")
+    revisions[key] = revision
+    return revision
+
+
+def _set_scope_revision_head(
+    revisions: Mapping[tuple[str, int], AssessmentScopeRevision],
+    heads: dict[str, int],
+    run_id: str,
+    revision: int,
+    *,
+    expected_revision: int | None,
+) -> AssessmentScopeRevision:
+    current = heads.get(run_id)
+    if current == revision:
+        return revisions[(run_id, revision)]
+    if current != expected_revision:
+        raise AssessmentRepositoryError("active scope revision changed")
+    target = revisions.get((run_id, revision))
+    if target is None:
+        raise AssessmentRepositoryError("scope revision does not exist")
+    expected_next = 0 if current is None else current + 1
+    if revision != expected_next:
+        raise AssessmentRepositoryError("scope revision head cannot skip history")
+    heads[run_id] = revision
+    return target
+
+
+_LEDGER_AUTHORITATIVE_KEYS = (
+    "run_id",
+    "status",
+    "declared_unique_count",
+    "preserved_count",
+    "newly_assessed_count",
+    "terminal_assessed_count",
+    "pending_count",
+    "failed_count",
+    "blocked_count",
+    "unresolved_identity_count",
+    "duplicate_nonjob_invalid_count",
+    "detailed_final_count",
+    "assessment_status",
+    "dimensions",
+    "run_summary",
+)
+
+
+def _ledger_metrics_repair_allowed(
+    current: RunCompletionLedger, ledger: RunCompletionLedger
+) -> bool:
+    """Allow refreshing only the embedded metrics snapshot.
+
+    Completion evidence (counts, status, dimensions, run summary) must match
+    exactly. The metrics snapshot is bookkeeping captured at submission time;
+    finalize refreshes it so it cannot retain a pre-final ReadyToFinalize /
+    IN_PROGRESS value while authoritative completion state is already stored.
+    """
+
+    current_data = current.to_dict()
+    ledger_data = ledger.to_dict()
+    return all(
+        current_data.get(key) == ledger_data.get(key)
+        for key in _LEDGER_AUTHORITATIVE_KEYS
+    )
+
+
+def _ledger_repair_allowed(
+    current: RunCompletionLedger, ledger: RunCompletionLedger
+) -> bool:
+    """Allow the designated finalize path to correct a stale COMPLETE ledger.
+
+    The finalizer validates the full scope, work-item set, terminal canonicals,
+    and current decisions before constructing the replacement ledger. This
+    guard adds a final low-level check that the replacement is complete,
+    covers the same declared scope, and carries metrics consistent with its
+    own counts and an empty remaining work-item set. It permits the authoritative
+    counts and metrics snapshot to be refreshed, while still preserving the
+    original finalization timestamp and refusing incomplete or conflicting
+    ledgers.
+    """
+
+    if current.status != "COMPLETE" or ledger.status != "COMPLETE":
+        return False
+    if current.run_id != ledger.run_id:
+        return False
+    if current.declared_unique_count != ledger.declared_unique_count:
+        return False
+    if current.terminal_assessed_count != ledger.terminal_assessed_count:
+        return False
+    if current.detailed_final_count != ledger.detailed_final_count:
+        return False
+    if current.assessment_status != ledger.assessment_status:
+        return False
+    if current.dimensions != ledger.dimensions:
+        return False
+    if (
+        ledger.preserved_count + ledger.newly_assessed_count
+        != ledger.terminal_assessed_count
+    ):
+        return False
+    if ledger.declared_unique_count != ledger.terminal_assessed_count:
+        return False
+    work_counts = ledger.metrics.get("work_item_counts")
+    if not isinstance(work_counts, dict):
+        return False
+    if work_counts.get("total_work_items") != work_counts.get(
+        "assessed_work_items"
+    ):
+        return False
+    for key in (
+        "pending_work_items",
+        "retryable_work_items",
+        "failed_work_items",
+        "blocked_work_items",
+        "remaining_work_items",
+        "unresolved_identity_work_items",
+    ):
+        if work_counts.get(key) != 0:
+            return False
+    if ledger.metrics.get("preserved_assessment_count") != ledger.preserved_count:
+        return False
+    if ledger.metrics.get("newly_assessed_count") != ledger.newly_assessed_count:
+        return False
+    if (
+        ledger.metrics.get("terminal_assessment_count")
+        != ledger.terminal_assessed_count
+    ):
+        return False
+    if ledger.metrics.get("remaining_assessment_count") != 0:
+        return False
+    if ledger.metrics.get("status") != "COMPLETE":
+        return False
+    if ledger.metrics.get("pipeline_status") != "Completed":
+        return False
+    if len(ledger.metrics.get("preserved_assessment_ids") or []) != (
+        ledger.preserved_count
+    ):
+        return False
+    if len(ledger.metrics.get("newly_reconciled_assessment_ids") or []) != (
+        ledger.newly_assessed_count
+    ):
+        return False
+    return True
 
 
 def default_dimensions(record: EvaluationRecord) -> list[dict[str, Any]]:
@@ -141,8 +304,23 @@ class AssessmentRepository(Protocol):
         self, reconciliation: RunReconciliation
     ) -> RunReconciliation: ...
     def get_reconciliation(self, run_id: str) -> RunReconciliation | None: ...
+    def append_scope_revision(
+        self, revision: AssessmentScopeRevision
+    ) -> AssessmentScopeRevision: ...
+    def get_scope_revision(
+        self, run_id: str, revision: int
+    ) -> AssessmentScopeRevision | None: ...
+    def list_scope_revisions(
+        self, run_id: str
+    ) -> list[AssessmentScopeRevision]: ...
+    def get_active_scope_revision(
+        self, run_id: str
+    ) -> AssessmentScopeRevision | None: ...
+    def set_active_scope_revision(
+        self, run_id: str, revision: int, *, expected_revision: int | None
+    ) -> AssessmentScopeRevision: ...
     def record_completion_ledger(
-        self, ledger: RunCompletionLedger
+        self, ledger: RunCompletionLedger, *, repair: bool = False
     ) -> RunCompletionLedger: ...
     def get_completion_ledger(
         self, run_id: str
@@ -163,6 +341,8 @@ class InMemoryAssessmentRepository:
         self.protections: dict[tuple[str, str], RunProtection] = {}
         self.reconciliations: dict[str, RunReconciliation] = {}
         self.completion_ledgers: dict[str, RunCompletionLedger] = {}
+        self.scope_revisions: dict[tuple[str, int], AssessmentScopeRevision] = {}
+        self.scope_revision_heads: dict[str, int] = {}
         self._next_id = 1
 
     def _assign(self, item: Any) -> Any:
@@ -414,20 +594,75 @@ class InMemoryAssessmentRepository:
     ) -> RunReconciliation | None:
         return self.reconciliations.get(run_id)
 
+    def append_scope_revision(
+        self, revision: AssessmentScopeRevision
+    ) -> AssessmentScopeRevision:
+        result = _append_scope_revision(self.scope_revisions, revision)
+        self.save()
+        return result
+
+    def get_scope_revision(
+        self, run_id: str, revision: int
+    ) -> AssessmentScopeRevision | None:
+        return self.scope_revisions.get((run_id, revision))
+
+    def list_scope_revisions(
+        self, run_id: str
+    ) -> list[AssessmentScopeRevision]:
+        return [
+            self.scope_revisions[key]
+            for key in sorted(self.scope_revisions)
+            if key[0] == run_id
+        ]
+
+    def get_active_scope_revision(
+        self, run_id: str
+    ) -> AssessmentScopeRevision | None:
+        revision = self.scope_revision_heads.get(run_id)
+        return self.get_scope_revision(run_id, revision) if revision is not None else None
+
+    def set_active_scope_revision(
+        self,
+        run_id: str,
+        revision: int,
+        *,
+        expected_revision: int | None,
+    ) -> AssessmentScopeRevision:
+        result = _set_scope_revision_head(
+            self.scope_revisions,
+            self.scope_revision_heads,
+            run_id,
+            revision,
+            expected_revision=expected_revision,
+        )
+        self.save()
+        return result
+
     def record_completion_ledger(
-        self, ledger: RunCompletionLedger
+        self, ledger: RunCompletionLedger, *, repair: bool = False
     ) -> RunCompletionLedger:
         current = self.completion_ledgers.get(ledger.run_id)
-        if current is not None and {
-            key: value for key, value in current.to_dict().items()
-            if key != "finalized_at"
-        } != {
-            key: value for key, value in ledger.to_dict().items()
-            if key != "finalized_at"
-        }:
-            raise AssessmentRepositoryError(
-                f"run {ledger.run_id!r} already has a conflicting completion ledger"
-            )
+        if current is not None:
+            allowed = _ledger_metrics_repair_allowed(current, ledger)
+            if repair and current.status == "COMPLETE":
+                allowed = _ledger_repair_allowed(current, ledger)
+            if not allowed:
+                raise AssessmentRepositoryError(
+                    f"run {ledger.run_id!r} already has a conflicting completion ledger"
+                )
+            if repair:
+                ledger.finalized_at = current.finalized_at
+                if current.to_dict() != ledger.to_dict():
+                    self.completion_ledgers[ledger.run_id] = ledger
+                    self.save()
+                    return ledger
+                return current
+            if current.to_dict().get("metrics") != ledger.to_dict().get("metrics"):
+                ledger.finalized_at = current.finalized_at
+                self.completion_ledgers[ledger.run_id] = ledger
+                self.save()
+                return ledger
+            return current
         self.completion_ledgers[ledger.run_id] = ledger
         self.save()
         return ledger
@@ -456,6 +691,8 @@ class JsonAssessmentRepository:
         self.protections: dict[tuple[str, str], RunProtection] = {}
         self.reconciliations: dict[str, RunReconciliation] = {}
         self.completion_ledgers: dict[str, RunCompletionLedger] = {}
+        self.scope_revisions: dict[tuple[str, int], AssessmentScopeRevision] = {}
+        self.scope_revision_heads: dict[str, int] = {}
         self._next_id = 1
         self._save_depth = 0
         self._load()
@@ -525,6 +762,14 @@ class JsonAssessmentRepository:
         self.completion_ledgers = {
             str(item["run_id"]): RunCompletionLedger.from_dict(item)
             for item in raw.get("completion_ledgers", [])
+        }
+        self.scope_revisions = {
+            (str(item["run_id"]), int(item["revision"])): AssessmentScopeRevision.from_dict(item)
+            for item in raw.get("scope_revisions", [])
+        }
+        self.scope_revision_heads = {
+            str(item["run_id"]): int(item["revision"])
+            for item in raw.get("scope_revision_heads", [])
         }
         ids = [
             int(item.id)
@@ -799,20 +1044,75 @@ class JsonAssessmentRepository:
     ) -> RunReconciliation | None:
         return self.reconciliations.get(run_id)
 
+    def append_scope_revision(
+        self, revision: AssessmentScopeRevision
+    ) -> AssessmentScopeRevision:
+        result = _append_scope_revision(self.scope_revisions, revision)
+        self.save()
+        return result
+
+    def get_scope_revision(
+        self, run_id: str, revision: int
+    ) -> AssessmentScopeRevision | None:
+        return self.scope_revisions.get((run_id, revision))
+
+    def list_scope_revisions(
+        self, run_id: str
+    ) -> list[AssessmentScopeRevision]:
+        return [
+            self.scope_revisions[key]
+            for key in sorted(self.scope_revisions)
+            if key[0] == run_id
+        ]
+
+    def get_active_scope_revision(
+        self, run_id: str
+    ) -> AssessmentScopeRevision | None:
+        revision = self.scope_revision_heads.get(run_id)
+        return self.get_scope_revision(run_id, revision) if revision is not None else None
+
+    def set_active_scope_revision(
+        self,
+        run_id: str,
+        revision: int,
+        *,
+        expected_revision: int | None,
+    ) -> AssessmentScopeRevision:
+        result = _set_scope_revision_head(
+            self.scope_revisions,
+            self.scope_revision_heads,
+            run_id,
+            revision,
+            expected_revision=expected_revision,
+        )
+        self.save()
+        return result
+
     def record_completion_ledger(
-        self, ledger: RunCompletionLedger
+        self, ledger: RunCompletionLedger, *, repair: bool = False
     ) -> RunCompletionLedger:
         current = self.completion_ledgers.get(ledger.run_id)
-        if current is not None and {
-            key: value for key, value in current.to_dict().items()
-            if key != "finalized_at"
-        } != {
-            key: value for key, value in ledger.to_dict().items()
-            if key != "finalized_at"
-        }:
-            raise AssessmentRepositoryError(
-                f"run {ledger.run_id!r} already has a conflicting completion ledger"
-            )
+        if current is not None:
+            allowed = _ledger_metrics_repair_allowed(current, ledger)
+            if repair and current.status == "COMPLETE":
+                allowed = _ledger_repair_allowed(current, ledger)
+            if not allowed:
+                raise AssessmentRepositoryError(
+                    f"run {ledger.run_id!r} already has a conflicting completion ledger"
+                )
+            if repair:
+                ledger.finalized_at = current.finalized_at
+                if current.to_dict() != ledger.to_dict():
+                    self.completion_ledgers[ledger.run_id] = ledger
+                    self.save()
+                    return ledger
+                return current
+            if current.to_dict().get("metrics") != ledger.to_dict().get("metrics"):
+                ledger.finalized_at = current.finalized_at
+                self.completion_ledgers[ledger.run_id] = ledger
+                self.save()
+                return ledger
+            return current
         self.completion_ledgers[ledger.run_id] = ledger
         self.save()
         return ledger
@@ -844,6 +1144,13 @@ class JsonAssessmentRepository:
             ],
             "completion_ledgers": [
                 item.to_dict() for item in self.completion_ledgers.values()
+            ],
+            "scope_revisions": [
+                item.to_dict() for item in self.scope_revisions.values()
+            ],
+            "scope_revision_heads": [
+                {"run_id": run_id, "revision": revision}
+                for run_id, revision in self.scope_revision_heads.items()
             ],
         }
         temp_fd, temp_name = tempfile.mkstemp(
@@ -937,6 +1244,23 @@ class PostgresAssessmentRepository:
                     row,
                 )
             )
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+
+    def _fetch_all(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        connection = self._require_connection()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(sql, params)
+            names = [
+                getattr(column, "name", None) or column[0]
+                for column in cursor.description
+            ]
+            return [dict(zip(names, row)) for row in (cursor.fetchall() or [])]
         finally:
             close = getattr(cursor, "close", None)
             if callable(close):
@@ -1678,8 +2002,152 @@ class PostgresAssessmentRepository:
             updated_at=self._timestamp_text(row.get("updated_at")),
         )
 
+    def append_scope_revision(
+        self, revision: AssessmentScopeRevision
+    ) -> AssessmentScopeRevision:
+        connection = self._require_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT run_id FROM run_reconciliations WHERE run_id = %s FOR UPDATE",
+                (revision.run_id,),
+            )
+            if cursor.fetchone() is None:
+                raise AssessmentRepositoryError("scope revision requires a prepared reconciliation")
+        existing = self.get_scope_revision(revision.run_id, revision.revision)
+        if existing is not None:
+            left, right = existing.to_dict(), revision.to_dict()
+            left.pop("created_at", None)
+            right.pop("created_at", None)
+            if left == right:
+                return existing
+            raise AssessmentRepositoryError("scope revision is immutable")
+        history = self.list_scope_revisions(revision.run_id)
+        expected_revision = max((item.revision for item in history), default=-1) + 1
+        if revision.revision != expected_revision:
+            raise AssessmentRepositoryError("scope revision sequence is not contiguous")
+        if history and revision.parent_scope_id != history[-1].scope_id:
+            raise AssessmentRepositoryError("scope revision parent does not match history head")
+        self._execute(
+            """
+            INSERT INTO assessment_scope_revisions (
+                run_id, revision, revision_kind, scope_id, parent_scope_id,
+                raw_batch_fingerprint, context_fingerprint, candidate_id, policy_id,
+                raw_listing_ids, opportunity_ids, raw_listing_provenance,
+                raw_record_fingerprints, l1_rows, scope_snapshot, reason
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb,
+                %s::jsonb, %s
+            )
+            """,
+            (
+                revision.run_id,
+                revision.revision,
+                revision.revision_kind,
+                revision.scope_id,
+                revision.parent_scope_id or None,
+                revision.raw_batch_fingerprint,
+                revision.context_fingerprint,
+                revision.candidate_id,
+                revision.policy_id,
+                _json(revision.raw_listing_ids),
+                _json(revision.opportunity_ids),
+                _json(revision.raw_listing_provenance),
+                _json(revision.raw_record_fingerprints),
+                _json(revision.l1_rows),
+                _json(revision.scope_snapshot),
+                revision.reason,
+            ),
+        )
+        stored = self.get_scope_revision(revision.run_id, revision.revision)
+        if stored is None:
+            raise AssessmentRepositoryError("scope revision insert did not return a row")
+        return stored
+
+    def get_scope_revision(
+        self, run_id: str, revision: int
+    ) -> AssessmentScopeRevision | None:
+        row = self._fetch_one(
+            "SELECT * FROM assessment_scope_revisions WHERE run_id = %s AND revision = %s",
+            (run_id, revision),
+        )
+        return AssessmentScopeRevision.from_dict(row) if row is not None else None
+
+    def list_scope_revisions(
+        self, run_id: str
+    ) -> list[AssessmentScopeRevision]:
+        rows = self._fetch_all(
+            "SELECT * FROM assessment_scope_revisions WHERE run_id = %s ORDER BY revision",
+            (run_id,),
+        )
+        return [AssessmentScopeRevision.from_dict(row) for row in rows]
+
+    def get_active_scope_revision(
+        self, run_id: str
+    ) -> AssessmentScopeRevision | None:
+        row = self._fetch_one(
+            """
+            SELECT revision.*
+            FROM assessment_scope_revision_heads AS head
+            JOIN assessment_scope_revisions AS revision
+              ON revision.run_id = head.run_id AND revision.revision = head.revision
+            WHERE head.run_id = %s
+            """,
+            (run_id,),
+        )
+        return AssessmentScopeRevision.from_dict(row) if row is not None else None
+
+    def set_active_scope_revision(
+        self,
+        run_id: str,
+        revision: int,
+        *,
+        expected_revision: int | None,
+    ) -> AssessmentScopeRevision:
+        connection = self._require_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT run_id FROM run_reconciliations WHERE run_id = %s FOR UPDATE",
+                (run_id,),
+            )
+            if cursor.fetchone() is None:
+                raise AssessmentRepositoryError("scope head requires a prepared reconciliation")
+            cursor.execute(
+                "SELECT revision FROM assessment_scope_revision_heads WHERE run_id = %s FOR UPDATE",
+                (run_id,),
+            )
+            row = cursor.fetchone()
+        current = int(row[0]) if row is not None else None
+        if current == revision:
+            active = self.get_scope_revision(run_id, revision)
+            if active is None:
+                raise AssessmentRepositoryError("active scope revision is missing")
+            return active
+        if current != expected_revision:
+            raise AssessmentRepositoryError("active scope revision changed")
+        target = self.get_scope_revision(run_id, revision)
+        if target is None:
+            raise AssessmentRepositoryError("scope revision does not exist")
+        expected_next = 0 if current is None else current + 1
+        if revision != expected_next:
+            raise AssessmentRepositoryError("scope revision head cannot skip history")
+        if current is None:
+            self._execute(
+                "INSERT INTO assessment_scope_revision_heads (run_id, revision) VALUES (%s, %s)",
+                (run_id, revision),
+            )
+        else:
+            updated = self._execute(
+                "UPDATE assessment_scope_revision_heads SET revision = %s, updated_at = now() "
+                "WHERE run_id = %s AND revision = %s",
+                (revision, run_id, current),
+            )
+            if updated != 1:
+                raise AssessmentRepositoryError("active scope revision changed")
+        return target
+
     def record_completion_ledger(
-        self, ledger: RunCompletionLedger
+        self, ledger: RunCompletionLedger, *, repair: bool = False
     ) -> RunCompletionLedger:
         # Migration 0008 exposes one JSONB document, dimensions. Keep the
         # ledger's metrics in that same document so the committed row remains
@@ -1716,16 +2184,71 @@ class PostgresAssessmentRepository:
         )
         if row is None:
             current = self.get_completion_ledger(ledger.run_id)
-            if current is None or {
-                key: value for key, value in current.to_dict().items()
-                if key != "finalized_at"
-            } != {
-                key: value for key, value in ledger.to_dict().items()
-                if key != "finalized_at"
-            }:
+            if current is None:
+                raise AssessmentRepositoryError(
+                    f"run {ledger.run_id!r} has no completion ledger to repair"
+                )
+            allowed = _ledger_metrics_repair_allowed(current, ledger)
+            if repair and current.status == "COMPLETE":
+                allowed = _ledger_repair_allowed(current, ledger)
+            if not allowed:
                 raise AssessmentRepositoryError(
                     f"run {ledger.run_id!r} already has a conflicting completion ledger"
                 )
+            if repair:
+                ledger.finalized_at = current.finalized_at
+                if current.to_dict() != ledger.to_dict():
+                    updated = self._returning_row(
+                        """
+                        UPDATE run_completion_ledgers
+                        SET preserved_count = %s,
+                            newly_assessed_count = %s,
+                            terminal_assessed_count = %s,
+                            dimensions = %s::jsonb
+                        WHERE run_id = %s
+                        RETURNING finalized_at
+                        """,
+                        (
+                            ledger.preserved_count,
+                            ledger.newly_assessed_count,
+                            ledger.terminal_assessed_count,
+                            _json(dimensions_payload),
+                            ledger.run_id,
+                        ),
+                    )
+                    if updated is None:
+                        raise AssessmentRepositoryError(
+                            f"run {ledger.run_id!r} completion ledger repair failed"
+                        )
+                    ledger.finalized_at = self._timestamp_text(
+                        updated["finalized_at"]
+                    )
+                    return ledger
+                return current
+            if current.to_dict().get("metrics") != ledger.to_dict().get("metrics"):
+                updated = self._returning_row(
+                    """
+                    UPDATE run_completion_ledgers
+                    SET dimensions = %s::jsonb
+                    WHERE run_id = %s
+                    RETURNING finalized_at
+                    """,
+                    (
+                        _json(
+                            {
+                                "status": ledger.dimensions,
+                                "metrics": ledger.metrics,
+                            }
+                        ),
+                        ledger.run_id,
+                    ),
+                )
+                if updated is None:
+                    raise AssessmentRepositoryError(
+                        f"run {ledger.run_id!r} completion ledger metrics refresh failed"
+                    )
+                ledger.finalized_at = self._timestamp_text(updated["finalized_at"])
+                return ledger
             return current
         ledger.finalized_at = self._timestamp_text(row["finalized_at"])
         return ledger

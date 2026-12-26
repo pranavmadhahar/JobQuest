@@ -6,6 +6,7 @@ from scripts.jobquest_cli import (
     EXIT_INVALID_REQUEST,
     EXIT_SUCCESS,
     EXIT_UNSUPPORTED_OPERATION,
+    SUPPORTED_OPERATIONS,
     handle_request,
 )
 
@@ -32,6 +33,97 @@ def make_request(operation, payload):
         "operation": operation,
         "payload": payload,
     }
+
+
+def test_supported_operations_include_continuation():
+    assert "assessment.submit_continuation" in SUPPORTED_OPERATIONS
+
+
+def test_reporting_sync_cli_dispatches_to_finalized_reporting_backend(monkeypatch):
+    from scripts import jobquest_cli
+
+    calls = []
+    expected = {"ok": True, "run_id": "sync-run", "status": "SYNCED"}
+    monkeypatch.setattr(
+        jobquest_cli.jobquest_reporting,
+        "sync_finalized_assessment",
+        lambda payload: calls.append(payload) or expected,
+    )
+    response, exit_code = handle_request(
+        make_request("assessment.reporting_sync", {"run_id": "sync-run"})
+    )
+
+    assert "assessment.reporting_sync" in SUPPORTED_OPERATIONS
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"] == expected
+    assert calls == [{"run_id": "sync-run"}]
+
+
+def test_reporting_sync_cli_rejects_non_object_payload_before_backend(monkeypatch):
+    from scripts import jobquest_cli
+
+    monkeypatch.setattr(
+        jobquest_cli.jobquest_reporting,
+        "sync_finalized_assessment",
+        lambda payload: (_ for _ in ()).throw(
+            AssertionError("backend must not be called for invalid payload")
+        ),
+    )
+    response, exit_code = handle_request(
+        make_request("assessment.reporting_sync", ["sync-run"])
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_database_health_cli_operation_dispatches_read_only_helper(monkeypatch):
+    from scripts import jobquest_cli
+
+    calls = []
+    expected = {
+        "ok": True,
+        "database": "jobquest_it_disposable",
+        "user": "jobquest",
+        "server_version": "PostgreSQL 17.12",
+        "schema_migrations": True,
+        "schema_version": "0010",
+        "persistence_mode": "postgres",
+    }
+
+    def fake_database_health():
+        calls.append("health")
+        return expected
+
+    monkeypatch.setattr(jobquest_cli.jobquest_db, "database_health", fake_database_health)
+    response, exit_code = handle_request(make_request("database.health", {}))
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"] == expected
+    assert calls == ["health"]
+
+
+def test_database_health_cli_rejects_payload_before_database_check(monkeypatch):
+    from scripts import jobquest_cli
+
+    def unexpected_database_check():
+        raise AssertionError("payload must be rejected before database access")
+
+    monkeypatch.setattr(
+        jobquest_cli.jobquest_db,
+        "database_health",
+        unexpected_database_check,
+    )
+    response, exit_code = handle_request(
+        make_request("database.health", {"JOBQUEST_DATABASE_URL": "redirect"})
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
 
 
 def test_assessment_status_cli_operation_is_read_only(monkeypatch):
@@ -108,6 +200,36 @@ def test_assessment_finalize_and_protect_cli_operations_dispatch(monkeypatch):
     ]
 
 
+def test_continuation_cli_operation_dispatches_to_backend(monkeypatch):
+    from scripts import jobquest_cli
+
+    calls = []
+
+    def fake_continuation(payload):
+        calls.append(payload)
+        return {
+            "ok": True,
+            "status": "ReadyToFinalize",
+            "counts": {"terminal_assessments": 1},
+        }
+
+    monkeypatch.setattr(
+        jobquest_cli.assessment_workflow,
+        "submit_continuation_assessment",
+        fake_continuation,
+    )
+    payload = {"run_id": "continuation-cli-test", "submissions": []}
+    response, exit_code = handle_request(
+        make_request("assessment.submit_continuation", payload)
+    )
+
+    assert exit_code == EXIT_SUCCESS
+    assert response["ok"] is True
+    assert response["result"]["status"] == "ReadyToFinalize"
+    assert response["result"]["counts"]["terminal_assessments"] == 1
+    assert calls == [payload]
+
+
 def test_initial_planning_request():
     response, exit_code = handle_request(
         make_request(
@@ -177,8 +299,29 @@ def test_unsupported_operation():
     assert response["error"]["code"] == "UNSUPPORTED_OPERATION"
 
 
+def test_continuation_cli_rejects_non_object_payload_before_backend(monkeypatch):
+    from scripts import jobquest_cli
+
+    def unexpected_backend(payload):
+        raise AssertionError("backend must not be called for non-object payload")
+
+    monkeypatch.setattr(
+        jobquest_cli.assessment_workflow,
+        "submit_continuation_assessment",
+        unexpected_backend,
+    )
+    response, exit_code = handle_request(
+        make_request("assessment.submit_continuation", [])
+    )
+
+    assert exit_code == EXIT_INVALID_REQUEST
+    assert response["ok"] is False
+    assert response["error"]["code"] == "INVALID_REQUEST"
+    assert "payload must be a JSON object" in response["error"]["message"]
+
+
 def test_invalid_json_request_type():
-    response, exit_code = handle_request([])
+    response, exit_code = handle_request([])  # type: ignore[arg-type]
 
     assert exit_code == EXIT_INVALID_REQUEST
     assert response["error"]["code"] == "INVALID_REQUEST"

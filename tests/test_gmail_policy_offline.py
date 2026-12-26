@@ -139,6 +139,77 @@ def _enabled_state(
     save_gmail_state(path, state)
 
 
+def test_live_send_requires_per_run_authorization(tmp_path: Path) -> None:
+    path = tmp_path / "gmail-state.json"
+    _enabled_state(path, count=1, pilot_runs=1)
+    ledger = GmailLedger(gmail_ledger_path(path))
+    _seed_sent(ledger, "run-prior", 1, send_id="msg-prior", message_id="msg-prior")
+    sender = _Sender()
+    before_state = path.read_bytes()
+    before_entries = len(ledger.read())
+    assert before_entries == 1
+
+    result = send_gmail_report(
+        _report("run-no-auth"),
+        state_path=path,
+        run_id="run-no-auth",
+        run_number=1,
+        sender=sender,
+        read_back=sender.read_back,
+    )
+
+    assert result.allowed is False
+    assert result.status == SEND_DENIED
+    assert "per-run Gmail authorization" in result.message
+    assert sender.calls == 0
+    assert len(ledger.read()) == before_entries
+    assert not ledger.has_run("run-no-auth")
+    assert path.read_bytes() == before_state
+    state = load_gmail_state(path)
+    assert state.authorization_count == 1
+    assert state.pilot_run_count == 1
+
+
+def test_dry_run_global_false_blocks_would_send_without_sending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "gmail-state.json"
+    _enabled_state(path)
+    monkeypatch.delenv("JOBQUEST_GMAIL_ENABLED", raising=False)
+    sender = _Sender()
+    report = _report("run-dry-global-off")
+    ledger_path = gmail_ledger_path(path)
+    assert not ledger_path.exists()
+
+    dry = dry_run_gmail_report(
+        report,
+        state_path=path,
+        run_id="run-dry-global-off",
+        run_number=1,
+    )
+
+    assert dry.allowed is False
+    assert dry.status == SEND_DENIED
+    assert dry.would_send is False
+    assert "not enabled" in dry.message
+    assert not ledger_path.exists()
+
+    sent_dry = send_gmail_report(
+        report,
+        state_path=path,
+        run_id="run-dry-global-off",
+        run_number=1,
+        sender=sender,
+        dry_run=True,
+    )
+
+    assert sent_dry.allowed is False
+    assert sent_dry.status == SEND_DENIED
+    assert sender.calls == 0
+    assert not ledger_path.exists()
+
+
 def test_missing_activation_setting_blocks_live_send_with_pilot_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -155,6 +226,7 @@ def test_missing_activation_setting_blocks_live_send_with_pilot_state(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -185,6 +257,7 @@ def test_explicit_activation_does_not_imply_pilot_authorization(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -215,6 +288,7 @@ def test_persisted_pilot_state_cannot_enable_disabled_feature(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -247,6 +321,7 @@ def test_deactivation_blocks_send_after_pilot_authorization(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
     assert first.status == SEND_SENT
     assert sender.calls == 1
@@ -259,6 +334,7 @@ def test_deactivation_blocks_send_after_pilot_authorization(
         run_number=2,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert second.allowed is False
@@ -288,6 +364,7 @@ def test_enabled_still_enforces_approved_recipient(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -324,6 +401,7 @@ def test_enabled_still_enforces_pilot_limit(
         run_number=4,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -368,6 +446,7 @@ def test_missing_configured_recipient_fails_closed_without_send(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -413,6 +492,7 @@ def test_invalid_configured_recipient_fails_closed_without_send(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -440,6 +520,7 @@ def test_configured_recipient_must_match_state_recipient(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.allowed is False
@@ -613,6 +694,7 @@ def test_gmail_api_uses_messages_send_and_reads_back_message_id(tmp_path: Path) 
         run_number=1,
         sender=transport,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.status == SEND_RECONCILED
@@ -729,6 +811,7 @@ def test_build_gmail_sender_from_project_config_with_fake_service(tmp_path: Path
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
     assert result.status == SEND_SENT
     assert service.endpoints.count("messages.send") == 1
@@ -790,6 +873,7 @@ def test_caps_are_ledger_authoritative_not_state_tamperable(tmp_path: Path) -> N
         run_id="run-extra",
         run_number=4,
         sender=sender,
+        send_authorized=True,
     )
 
     assert result.status == SEND_DENIED
@@ -815,6 +899,7 @@ def test_missing_readback_blocks_new_attempt_before_send(tmp_path: Path) -> None
         run_id="run-norb",
         run_number=1,
         sender=sender,  # type: ignore[arg-type]
+        send_authorized=True,
     )
 
     assert result.status == SEND_MISCONFIGURED
@@ -837,6 +922,7 @@ def test_incomplete_correlation_stays_uncertain(tmp_path: Path) -> None:
         run_number=1,
         sender=transport,
         read_back=transport.read_back,
+        send_authorized=True,
     )
     assert first.status == SEND_UNCERTAIN
     assert transport.calls == 1
@@ -853,6 +939,7 @@ def test_incomplete_correlation_stays_uncertain(tmp_path: Path) -> None:
             "send_id": context["send_id"],
             "run_id": context["run_id"],
         },
+        send_authorized=True,
     )
     assert incomplete.status == SEND_UNCERTAIN
     assert transport.calls == 1
@@ -866,6 +953,7 @@ def test_incomplete_correlation_stays_uncertain(tmp_path: Path) -> None:
         run_number=1,
         sender=transport,
         read_back=transport.read_back,
+        send_authorized=True,
     )
     assert full.status == SEND_RECONCILED
     assert transport.calls == 1
@@ -890,6 +978,7 @@ def test_mismatched_sender_identity_blocks_send(tmp_path: Path) -> None:
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
 
     assert result.status == SEND_MISCONFIGURED
@@ -914,6 +1003,7 @@ def test_third_denied_attempt_consumes_attempt_and_fourth_is_rejected(
         run_number=1,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
     second = send_gmail_report(
         _report("run-third-denied-2"),
@@ -922,6 +1012,7 @@ def test_third_denied_attempt_consumes_attempt_and_fourth_is_rejected(
         run_number=2,
         sender=sender,
         read_back=sender.read_back,
+        send_authorized=True,
     )
     assert first.status == SEND_SENT
     assert second.status == SEND_SENT
@@ -934,6 +1025,7 @@ def test_third_denied_attempt_consumes_attempt_and_fourth_is_rejected(
         run_number=3,
         sender=denied_sender,
         read_back=denied_sender.read_back,
+        send_authorized=True,
     )
     assert third.status == SEND_DENIED
     assert denied_sender.calls == 1
@@ -951,6 +1043,7 @@ def test_third_denied_attempt_consumes_attempt_and_fourth_is_rejected(
         run_number=4,
         sender=fourth_sender,
         read_back=fourth_sender.read_back,
+        send_authorized=True,
     )
     assert fourth.status == SEND_DENIED
     assert fourth_sender.calls == 0
@@ -969,6 +1062,7 @@ def test_duplicate_run_id_rejected_regardless_of_report_digest(tmp_path: Path) -
         run_id="run-dup",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert first.status == SEND_SENT
 
@@ -980,6 +1074,7 @@ def test_duplicate_run_id_rejected_regardless_of_report_digest(tmp_path: Path) -
         run_id="run-dup",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
 
     assert second.status == SEND_DENIED
@@ -993,6 +1088,7 @@ def test_duplicate_run_id_rejected_regardless_of_report_digest(tmp_path: Path) -
         run_id="run-after-dup",
         run_number=2,
         sender=sender,
+        send_authorized=True,
     )
     assert after.status == SEND_SENT
     assert sender.calls == 2
@@ -1014,6 +1110,7 @@ def test_concurrent_same_run_id_sends_only_once(tmp_path: Path) -> None:
             run_id="run-concurrent",
             run_number=1,
             sender=sender,
+            send_authorized=True,
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1040,6 +1137,7 @@ def test_uncertain_remains_uncertain_until_readback_then_reconciles(
         run_number=1,
         sender=transport,
         read_back=transport.read_back,
+        send_authorized=True,
     )
     assert first.status == SEND_UNCERTAIN
     assert transport.calls == 1
@@ -1060,6 +1158,7 @@ def test_uncertain_remains_uncertain_until_readback_then_reconciles(
             "run_id": context["run_id"],
             "report_hash": context["report_hash"],
         },
+        send_authorized=True,
     )
     assert wrong.status == SEND_UNCERTAIN
     assert load_gmail_state(path).authorization_count == 0
@@ -1072,6 +1171,7 @@ def test_uncertain_remains_uncertain_until_readback_then_reconciles(
         run_number=1,
         sender=transport,
         read_back=transport.read_back,
+        send_authorized=True,
     )
     assert second.status == SEND_RECONCILED
     assert transport.calls == 1
@@ -1091,6 +1191,7 @@ def test_third_uncertain_reconciliation_auto_disables(tmp_path: Path) -> None:
             run_number=index,
             sender=transport,
             read_back=transport.read_back,
+            send_authorized=True,
         )
         assert result.status == SEND_RECONCILED
 
@@ -1137,6 +1238,7 @@ def test_crash_after_intent_requires_manual_or_readback_reconciliation(
         run_number=1,
         sender=sender,
         read_back=None,
+        send_authorized=True,
     )
     assert uncertain.status == SEND_UNCERTAIN
     assert sender.calls == 0
@@ -1154,6 +1256,7 @@ def test_crash_after_intent_requires_manual_or_readback_reconciliation(
             "run_id": context["run_id"],
             "report_hash": context["report_hash"],
         },
+        send_authorized=True,
     )
     assert reconciled.status == SEND_RECONCILED
     assert sender.calls == 0
@@ -1173,6 +1276,7 @@ def test_content_allowlist_rejects_raw_fields_bad_urls_and_empty(
             run_id=report["run_id"],
             run_number=1,
             sender=sender,
+            send_authorized=True,
         )
         return result.status, sender.calls
 
@@ -1207,6 +1311,7 @@ def test_content_denial_does_not_permanently_disable(tmp_path: Path) -> None:
         run_id="run-bad-denial",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert denied.status == SEND_DENIED
     assert load_gmail_state(path).enabled is True
@@ -1217,6 +1322,7 @@ def test_content_denial_does_not_permanently_disable(tmp_path: Path) -> None:
         run_id="run-after-denial",
         run_number=2,
         sender=sender,
+        send_authorized=True,
     )
     assert good.status == SEND_SENT
     assert load_gmail_state(path).enabled is True
@@ -1325,6 +1431,7 @@ def test_ledger_tamper_fails_closed(tmp_path: Path) -> None:
         run_id="run-2",
         run_number=2,
         sender=sender,
+        send_authorized=True,
     )
     assert result.status == "Misconfigured"
     assert sender.calls == 0

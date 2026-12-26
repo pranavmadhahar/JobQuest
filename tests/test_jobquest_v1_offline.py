@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -32,7 +33,13 @@ from scripts.gmail import (
     validate_gmail_report,
 )
 from scripts.jobquest_sheets import build_update_parts_v2
-from scripts.llm_calls import JsonLLMCallLedger, LLMCallLedger
+from scripts.llm_calls import (
+    JsonLLMCallLedger,
+    LLMCallDeferred,
+    LLMCallError,
+    LLMCallLedger,
+    LLMCallRateLimited,
+)
 from scripts.opportunity_repository import (
     IdentityDecision,
     InMemoryOpportunityRepository,
@@ -42,6 +49,7 @@ from scripts.pipeline import (
     InMemoryRunRepository,
     PipelineDependencies,
     _default_evaluation_handler,
+    _ledger_invoke,
     run_pipeline,
 )
 from scripts.run_checkpoint import (
@@ -204,6 +212,7 @@ def test_gmail_defaults_to_disabled(tmp_path: Path) -> None:
         run_id="run-1",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert result.allowed is False
     assert result.status == "Denied"
@@ -225,6 +234,7 @@ def test_gmail_third_report_auto_disables(
             run_id=f"run-{index}",
             run_number=index,
             sender=sender,
+            send_authorized=True,
         )
         assert result.allowed is True
         assert result.status == "Sent"
@@ -241,6 +251,7 @@ def test_gmail_third_report_auto_disables(
         run_id="run-4",
         run_number=4,
         sender=sender,
+        send_authorized=True,
     )
     assert fourth.allowed is False
     assert sender.calls == 3
@@ -260,6 +271,7 @@ def test_gmail_duplicate_run_is_rejected(
         run_id="run-1",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert first.allowed is True
 
@@ -269,6 +281,7 @@ def test_gmail_duplicate_run_is_rejected(
         run_id="run-1",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert second.allowed is True
     assert second.status == "Reconciled"
@@ -282,6 +295,7 @@ def test_gmail_duplicate_run_is_rejected(
         run_id="run-1",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert third.allowed is False
     assert third.status == "Denied"
@@ -302,6 +316,7 @@ def test_gmail_rejects_failed_run_and_bad_content(
         run_id="run-failed",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert failed.allowed is False
     assert "Failed" in failed.message
@@ -314,6 +329,7 @@ def test_gmail_rejects_failed_run_and_bad_content(
         run_id="run-2",
         run_number=2,
         sender=sender,
+        send_authorized=True,
     )
     assert raw_send.allowed is False
     assert sender.calls == 0
@@ -333,6 +349,7 @@ def test_gmail_rejects_missing_direct_url(
         run_id="run-url",
         run_number=1,
         sender=_Sender(),
+        send_authorized=True,
     )
     assert result.allowed is False
     assert "job_url" in result.message
@@ -364,6 +381,7 @@ def test_gmail_uncertain_send_is_not_success(
         run_id="run-u",
         run_number=1,
         sender=sender,
+        send_authorized=True,
     )
     assert result.allowed is False
     assert result.status == "Uncertain"
@@ -400,6 +418,7 @@ def test_pipeline_sends_excel_attachment(
             gmail_sender=sender,
             gmail_read_back=sender.read_back,
             gmail_run_number=1,
+            gmail_send_authorized=True,
         ),
     )
 
@@ -488,6 +507,12 @@ def test_invalid_raw_listing_is_visible_in_coverage_and_blocks_completion() -> N
     assert result.status == "Partial"
     assert any("raw listing 1 is not an object" in error for error in result.errors)
     assert len(result.tracker_rows) == 1
+    # Run History must not count the invalid raw listing as a successful search
+    # or hide the source error.
+    assert result.run_row[4] == 2  # Sources Configured
+    assert result.run_row[5] == 1  # Sources Successfully Searched
+    assert result.run_row[6] == 1  # Sources With Errors
+    assert result.run_row[7] == 1  # Jobs Discovered
 
 
 def test_pipeline_hard_rule_match_does_not_bypass_l2() -> None:
@@ -650,6 +675,17 @@ def test_evaluation_professional_project_and_alternative_evidence() -> None:
             "evidence": {"basis": "test"},
         }
         payload.update(overrides)
+        if payload["overall_suitability"] in {
+            "Weak Match",
+            "Potential Match",
+            "Insufficient Evidence",
+        }:
+            evidence = dict(payload["evidence"])
+            evidence.setdefault(
+                "limitations",
+                ["The available evaluation evidence does not establish suitability."],
+            )
+            payload["evidence"] = evidence
         return build_evaluation_record(
             payload,
             opportunity_id="opp-evidence",
@@ -727,6 +763,7 @@ def _gmail_dependencies(tmp_path: Path, **overrides):
         default_research={"basis": "offline_fixture"},
         gmail_state_path=str(tmp_path / "gmail-state.json"),
         gmail_run_number=1,
+        gmail_send_authorized=True,
     )
     for key, value in overrides.items():
         setattr(dependencies, key, value)
@@ -1484,6 +1521,140 @@ def test_pipeline_llm_ledger_uncertain_call_does_not_retry() -> None:
     assert any("uncertain" in error.lower() for error in result.errors)
 
 
+def test_ledger_deferred_retry_resumes_after_provider_due() -> None:
+    ledger = LLMCallLedger()
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    attempts = 0
+
+    def invoke() -> dict[str, object]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise LLMCallRateLimited(
+                "rate limited",
+                headers={"Retry-After": "0"},
+            )
+        return {"answer": "ok"}
+
+    with pytest.raises(LLMCallDeferred):
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="call-resume",
+            stage="L2",
+            scope="run-resume",
+            purpose="test",
+            input_value={"attempt": 1},
+            invoke=invoke,
+            now=now,
+        )
+    assert attempts == 1
+
+    result = _ledger_invoke(
+        ledger,
+        None,
+        call_id="call-resume",
+        stage="L2",
+        scope="run-resume",
+        purpose="test",
+        input_value={"attempt": 1},
+        invoke=invoke,
+        now=now + timedelta(seconds=60),
+    )
+    assert result == {"answer": "ok"}
+    assert attempts == 2
+    attempt_calls = [
+        call
+        for call in ledger.calls.values()
+        if call.logical_call_id == "call-resume"
+    ]
+    assert len(attempt_calls) == 2
+    assert attempt_calls[-1].status == "SUCCEEDED"
+
+
+def test_ledger_retry_exhaustion_is_bounded() -> None:
+    ledger = LLMCallLedger()
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    attempts = 0
+
+    def invoke() -> dict[str, object]:
+        nonlocal attempts
+        attempts += 1
+        raise LLMCallRateLimited(
+            "rate limited",
+            headers={"Retry-After": "0"},
+        )
+
+    current = now
+    for attempt_number in range(1, 5):
+        with pytest.raises(LLMCallDeferred) as exc_info:
+            _ledger_invoke(
+                ledger,
+                None,
+                call_id="call-exhaust",
+                stage="L2",
+                scope="run-exhaust",
+                purpose="test",
+                input_value={"attempt": attempt_number},
+                invoke=invoke,
+                now=current,
+            )
+        assert exc_info.value.retry_exhausted is (attempt_number == 4)
+        current += timedelta(minutes=10)
+
+    assert attempts == 4
+    with pytest.raises(LLMCallDeferred) as exc_info:
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="call-exhaust",
+            stage="L2",
+            scope="run-exhaust",
+            purpose="test",
+            input_value={"attempt": attempts + 1},
+            invoke=invoke,
+            now=now + timedelta(minutes=20),
+        )
+    assert exc_info.value.retry_exhausted is True
+    assert attempts == 4
+
+
+def test_ledger_known_failure_is_not_retried() -> None:
+    ledger = LLMCallLedger()
+    ledger.record_intent(
+        call_id="call-permanent",
+        stage="L2",
+        scope="run-permanent",
+        purpose="test",
+        prompt_hash="prompt",
+        input_hash="input",
+    )
+    ledger.mark_failed(
+        "call-permanent",
+        error_category="invalid_request",
+        error_message="permanent provider rejection",
+    )
+    attempts = 0
+
+    def invoke() -> dict[str, object]:
+        nonlocal attempts
+        attempts += 1
+        raise AssertionError("permanent failure must not invoke again")
+
+    with pytest.raises(LLMCallError, match="non-retryable"):
+        _ledger_invoke(
+            ledger,
+            None,
+            call_id="call-permanent",
+            stage="L2",
+            scope="run-permanent",
+            purpose="test",
+            input_value={"attempt": 1},
+            invoke=invoke,
+        )
+    assert attempts == 0
+
+
 def test_pipeline_l2_invalid_output_is_corrected_once(tmp_path: Path) -> None:
     repository = InMemoryOpportunityRepository()
     ledger = JsonLLMCallLedger(tmp_path / "ledger.json")
@@ -1655,6 +1826,7 @@ def test_pipeline_gmail_uncertain_is_partial_and_reconciles(
         gmail_state_path=str(state_path),
         gmail_sender=sender,
         gmail_run_number=1,
+        gmail_send_authorized=True,
     )
     first = _pipeline(
         run_id="run-gmail-recover",
@@ -1768,7 +1940,10 @@ def test_pipeline_missing_gmail_state_fails_closed(
     assert sender.calls == 0
 
 
-def test_pipeline_gmail_dry_run_does_not_send_or_mutate(tmp_path: Path) -> None:
+def test_pipeline_gmail_dry_run_does_not_send_or_mutate(
+    tmp_path: Path,
+    gmail_enabled: None,
+) -> None:
     state_path = tmp_path / "gmail-state.json"
     _enabled_state(state_path)
     before_bytes = state_path.read_bytes()

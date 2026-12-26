@@ -88,6 +88,14 @@ class OpportunityRepository(Protocol):
 
     def get_opportunity(self, opportunity_id: str) -> dict[str, Any] | None: ...
 
+    def get_raw_listings(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]: ...
+
+    def list_source_provenance(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]: ...
+
     def list_opportunities(self) -> list[dict[str, Any]]: ...
 
     def add_alias(
@@ -353,6 +361,24 @@ class InMemoryOpportunityRepository:
             **opportunity,
             "aliases": list(self.aliases.get(opportunity_id, [])),
         }
+
+    def get_raw_listings(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for raw_id in dict.fromkeys(str(item) for item in raw_listing_ids):
+            result.append(dict(self._raw(raw_id)))
+        return result
+
+    def list_source_provenance(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        selected = set(str(item) for item in raw_listing_ids)
+        return [
+            dict(item)
+            for item in self.opportunity_sources
+            if str(item.get("raw_listing_id") or "") in selected
+        ]
 
     def list_opportunities(self) -> list[dict[str, Any]]:
         return [
@@ -705,6 +731,16 @@ class JsonOpportunityRepository:
 
     def get_opportunity(self, opportunity_id: str) -> dict[str, Any] | None:
         return self._repository.get_opportunity(opportunity_id)
+
+    def get_raw_listings(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        return self._repository.get_raw_listings(raw_listing_ids)
+
+    def list_source_provenance(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        return self._repository.list_source_provenance(raw_listing_ids)
 
     def list_opportunities(self) -> list[dict[str, Any]]:
         return self._repository.list_opportunities()
@@ -1244,6 +1280,50 @@ class PostgresOpportunityRepository:
             return None
         row["aliases"] = self.list_aliases(opportunity_id)
         return row
+
+    def get_raw_listings(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(item).strip() for item in raw_listing_ids if str(item).strip()))
+        if not ids:
+            return []
+        rows = self._fetch_all(
+            """
+            SELECT raw_listing_id, ingest_key, source_id, source_posting_id,
+                   canonical_url, job_title, company, location, description,
+                   work_mode, employment_type, experience_required, key_skills,
+                   salary, provider_metadata, content_hash, retrieved_at,
+                   first_seen_at, last_seen_at, identity_status,
+                   linked_opportunity_id
+            FROM raw_listings
+            WHERE raw_listing_id = ANY(%s::text[])
+            ORDER BY raw_listing_id
+            """,
+            (ids,),
+        )
+        if len(rows) != len(ids):
+            found = {str(row["raw_listing_id"]) for row in rows}
+            missing = sorted(set(ids) - found)
+            raise RepositoryError("unknown raw listings in persisted scope: " + ", ".join(missing))
+        return rows
+
+    def list_source_provenance(
+        self, raw_listing_ids: Sequence[str]
+    ) -> list[dict[str, Any]]:
+        ids = list(dict.fromkeys(str(item).strip() for item in raw_listing_ids if str(item).strip()))
+        if not ids:
+            return []
+        return self._fetch_all(
+            """
+            SELECT provenance_id, raw_listing_id, opportunity_id, source_id,
+                   source_job_id, source_url, is_primary, link_status,
+                   link_evidence, first_seen_at, last_seen_at
+            FROM opportunity_sources
+            WHERE raw_listing_id = ANY(%s::text[])
+            ORDER BY raw_listing_id, provenance_id
+            """,
+            (ids,),
+        )
 
     def list_opportunities(self) -> list[dict[str, Any]]:
         rows = self._fetch_all(

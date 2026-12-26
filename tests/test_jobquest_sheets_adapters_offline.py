@@ -68,6 +68,36 @@ def _tracker_row(**overrides: object) -> list[object]:
     return row
 
 
+def _final_tracker_row(
+    opportunity_id: str,
+    job_url: str,
+    overall_suitability: str,
+) -> list[object]:
+    row = build_tracker_row_v2(
+        {
+            "opportunity_id": opportunity_id,
+            "job_title": "Final Job",
+            "company": "Final Co",
+            "location": "Remote",
+            "job_url": job_url,
+            "canonical_url": job_url,
+            "confidence": "Medium",
+        },
+        evaluation={
+            "stage": "FINAL",
+            "finalization_status": "FINALIZED",
+            "technical_alignment": "Insufficient Evidence",
+            "experience_eligibility": "Insufficient Evidence",
+            "overall_suitability": overall_suitability,
+            "experience_flexibility": "Not Established",
+            "recommendation": "Further Review",
+            "confidence": "Medium",
+        },
+    )
+    row[11] = "Available but not verified"
+    return row
+
+
 def _run_row(run_id: str, **overrides: object) -> list[object]:
     record: dict[str, object] = {
         "run_id": run_id,
@@ -154,6 +184,162 @@ def test_base_tracker_adapter_accepts_base_input_rows() -> None:
     assert rows[2][0] == "opp-2"
 
 
+def test_base_tracker_append_uses_final_insufficient_evidence_without_fabrication() -> None:
+    pending = build_tracker_row_v2(
+        {
+            "opportunity_id": "opp-final",
+            "job_title": "Final Job",
+            "company": "Final Co",
+            "location": "Remote",
+            "job_url": "https://example.com/final",
+            "canonical_url": "https://example.com/final",
+            "confidence": "High",
+        }
+    )
+    pending[11] = "Available but not verified"
+    final = _final_tracker_row(
+        "opp-final",
+        "https://example.com/final",
+        "Insufficient Evidence",
+    )
+    assert final[13] == "Insufficient Evidence"
+    # Existing finalized checkpoints have blank column 14 but retain column 28.
+    final[13] = ""
+    final[11] = "not_checked"
+    service = _service(TRACKER_HEADERS, RUN_HEADERS)
+    writer = _SheetsTrackerWriter(service, "spreadsheet-id", "Tracker")
+
+    assert writer.write("run-final", {"tracker_rows": [pending, final]}) == "written"
+
+    rows = service.sheets["Tracker"]
+    assert len(rows) == 2
+    assert rows[1][0] == "opp-final"
+    assert rows[1][13] == "Insufficient Evidence"
+    assert rows[1][20] == "Not Reviewed"
+    assert rows[1][21] == ""
+    assert writer.last_summary["appended"] == 1
+    assert writer.last_summary["updated"] == 0
+    assert writer.last_summary["seen"] == 2
+    assert writer.last_summary["duplicates_in_run"] == 1
+    assert writer.last_summary["errors"] == []
+
+
+def test_base_tracker_update_preserves_user_fields_and_writes_exact_final_suitability() -> None:
+    existing = _tracker_row(
+        opportunity_id="opp-final",
+        job_url="https://example.com/final",
+        canonical_url="https://example.com/final",
+        application_status="Applied",
+        notes="user-owned note",
+    )[:22]
+    existing[12] = "2026-01-01"
+    service = _service(TRACKER_HEADERS, RUN_HEADERS, [existing])
+    writer = _SheetsTrackerWriter(service, "spreadsheet-id", "Tracker")
+    final = _final_tracker_row(
+        "opp-final",
+        "https://example.com/final",
+        "Weak Match",
+    )
+    final[11] = "not_checked"
+
+    assert writer.write("run-final", {"tracker_rows": [final]}) == "written"
+
+    updated = service.sheets["Tracker"][1]
+    assert updated[13] == "Weak Match"
+    assert updated[11] == "Available but not verified"
+    assert updated[12] == "2026-01-01"
+    assert updated[20] == "Applied"
+    assert updated[21] == "user-owned note"
+    assert writer.last_summary["updated"] == 1
+    assert writer.last_summary["appended"] == 0
+
+
+def test_find_existing_row_does_not_merge_distinct_same_title_locations() -> None:
+    existing_raw = {
+        "job_id": "opp-1",
+        "job_title": "Java Fullstack Developer",
+        "company": "Citi",
+        "location": "Chennai",
+        "job_url": "https://example.com/one",
+        "suitability": "Not suitable",
+        "confidence": "High",
+        "url_verification_status": "Available but not verified",
+    }
+    existing = {"row_number": 2, "values": jobquest_sheets.build_new_row(existing_raw)}
+    rows = [existing]
+
+    distinct_raw = {
+        "job_id": "opp-2",
+        "job_title": "Java Fullstack Developer",
+        "company": "Citi",
+        "location": "Chennai",
+        "source_posting_id": "two",
+        "job_url": "https://example.com/two",
+        "suitability": "Not suitable",
+        "confidence": "High",
+        "url_verification_status": "Available but not verified",
+    }
+    assert jobquest_sheets.find_existing_row(rows, distinct_raw) == (None, [])
+
+    same_url_raw = dict(distinct_raw, job_id="opp-1", job_url="https://example.com/one")
+    match, ambiguous = jobquest_sheets.find_existing_row(rows, same_url_raw)
+    assert match is existing
+    assert ambiguous == []
+
+    legacy = {"job_title": "Java Fullstack Developer", "company": "Citi", "location": "Chennai"}
+    match, ambiguous = jobquest_sheets.find_existing_row(rows, legacy)
+    assert match is existing
+    assert ambiguous == []
+
+
+def test_update_parts_replaces_stale_job_id_with_current_identity() -> None:
+    existing_raw = {
+        "job_id": "opp-old",
+        "job_title": "Java Fullstack Developer",
+        "company": "Citi",
+        "location": "Chennai",
+        "job_url": "https://example.com/one",
+        "suitability": "Not suitable",
+        "confidence": "High",
+        "url_verification_status": "Available but not verified",
+    }
+    existing = jobquest_sheets.build_new_row(existing_raw)
+    incoming = dict(existing_raw, job_id="opp-current", key_gaps="current final")
+    left, right, url_preserved, url_change = jobquest_sheets.build_update_parts(
+        existing, incoming
+    )
+    assert left[0] == "opp-current"
+    assert left[10] == "https://example.com/one"
+    assert url_preserved is True
+    assert url_change is None
+    assert right[0] == "Not suitable"
+
+
+def test_v2_update_parts_replaces_stale_job_id_with_current_identity() -> None:
+    existing_raw = {
+        "job_id": "opp-old",
+        "job_title": "Java Fullstack Developer",
+        "company": "Citi",
+        "location": "Chennai",
+        "job_url": "https://example.com/one",
+        "suitability": "Not suitable",
+        "confidence": "High",
+        "url_verification_status": "Available but not verified",
+        "recommendation": "Not Recommended",
+        "evaluation_status": "Final",
+    }
+    existing = jobquest_sheets.build_new_row_v2(existing_raw)
+    incoming = dict(existing_raw, job_id="opp-current", key_gaps="current final")
+    left, middle, right, url_preserved, url_change = jobquest_sheets.build_update_parts_v2(
+        existing, incoming
+    )
+    assert left[0] == "opp-current"
+    assert left[10] == "https://example.com/one"
+    assert url_preserved is True
+    assert url_change is None
+    assert middle[0] == "Not suitable"
+
+
 def test_base_run_history_adapter_appends_20_columns_and_reads_base_rows() -> None:
     service = _service(
         TRACKER_HEADERS,
@@ -171,7 +357,9 @@ def test_base_run_history_adapter_appends_20_columns_and_reads_base_rows() -> No
     assert len(appended) == 20
     assert appended[0] == "run-1"
     assert writer.get("run-1") is not None
-    assert len(writer.get("run-1")["values"]) == 20
+    existing_run = writer.get("run-1")
+    assert existing_run is not None
+    assert len(existing_run["values"]) == 20
     assert writer.append("run-1", row) == "existing"
 
 
@@ -226,7 +414,9 @@ def test_v2_adapters_preserve_v2_row_widths() -> None:
     assert history_writer.append("run-1", row) == "appended"
     assert len(service.sheets["Run History"][-1]) == 24
     assert history_writer.get("run-1") is not None
-    assert len(history_writer.get("run-1")["values"]) == 24
+    existing_history = history_writer.get("run-1")
+    assert existing_history is not None
+    assert len(existing_history["values"]) == 24
     assert history_writer.append("run-1", row) == "existing"
 
 

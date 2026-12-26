@@ -146,7 +146,7 @@ def test_check_on_missing_schema_migrations_does_not_create() -> None:
     assert connection.created_schema_migrations == 0
 
 
-def test_fresh_install_applies_0001_to_0007() -> None:
+def test_fresh_install_applies_0001_to_0010() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
 
@@ -160,6 +160,8 @@ def test_fresh_install_applies_0001_to_0007() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -170,6 +172,8 @@ def test_fresh_install_applies_0001_to_0007() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     }
     assert connection.applied["0002"]["checksum"] == checksum(
         MIGRATIONS / "0002_linked_opportunity_fk.sql"
@@ -177,6 +181,24 @@ def test_fresh_install_applies_0001_to_0007() -> None:
     assert connection.applied["0003"]["checksum"] == checksum(
         MIGRATIONS / "0003_screening_superseded_by_nullable.sql"
     )
+
+
+def test_resume_intelligence_results_migration_is_append_only_and_constrained() -> None:
+    sql = (MIGRATIONS / "0010_resume_intelligence_results.sql").read_text(
+        encoding="utf-8"
+    ).lower()
+    assert "create table if not exists resume_intelligence_results" in sql
+    assert "primary key (run_id, execution_id)" in sql
+    assert "unique (run_id, completion_hash)" in sql
+    assert "result_payload jsonb" in sql
+    assert "result_sha256" in sql
+    assert "completion_hash" in sql
+    assert "execution_sha256" in sql
+    assert "ledger_sha256" in sql
+    assert "drop table" not in sql
+    assert "truncate" not in sql
+    assert "update resume_intelligence_results" not in sql
+    assert "delete from resume_intelligence_results" not in sql
 
 
 def test_recorded_0001_applies_remaining_migrations() -> None:
@@ -197,6 +219,8 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     ]
     assert set(connection.applied) == {
         "0001",
@@ -207,6 +231,8 @@ def test_recorded_0001_applies_remaining_migrations() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     }
 
 
@@ -236,6 +262,8 @@ def test_legacy_single_trailing_newline_checksum_is_accepted() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     ]
 
 
@@ -356,6 +384,24 @@ def test_0005_adds_complete_assessment_foundation() -> None:
     assert "update assessment_results" not in sql
 
 
+def test_scope_revision_migration_is_append_only_and_constrained() -> None:
+    sql = (MIGRATIONS / "0009_assessment_scope_revisions.sql").read_text(
+        encoding="utf-8"
+    ).lower()
+    assert "create table if not exists assessment_scope_revisions" in sql
+    assert "create table if not exists assessment_scope_revision_heads" in sql
+    assert "raw_batch_fingerprint" in sql
+    assert "context_fingerprint" in sql
+    assert "raw_listing_provenance jsonb" in sql
+    assert "l1_rows jsonb" in sql
+    assert "parent_scope_id" in sql
+    assert "drop table" not in sql
+    assert "truncate" not in sql
+    assert "update raw_listings" not in sql
+    assert "update opportunities" not in sql
+    assert "update screening_l1_results" not in sql
+
+
 def test_dry_run_does_not_execute_0002() -> None:
     connection = FakeMigrationConnection()
     migrations = discover_migrations(MIGRATIONS)
@@ -410,6 +456,8 @@ def test_apply_fails_closed_on_changed_applied_checksum() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     ]
     finally:
         tampered.unlink(missing_ok=True)
@@ -431,6 +479,8 @@ def test_apply_fails_closed_on_extra_applied_version() -> None:
         "0006",
         "0007",
         "0008",
+        "0009",
+        "0010",
     ]
 
 

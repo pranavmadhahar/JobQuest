@@ -22,13 +22,18 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from email.utils import parseaddr
 from urllib.parse import urlparse
 
+from scripts.gmail_artifact import (
+    ArtifactBinding,
+    ArtifactValidationError,
+    load_artifact_report,
+)
 from scripts.gmail_ledger import (
     GmailLedger,
     GmailLedgerBusy,
     GmailLedgerError,
     gmail_ledger_path,
 )
-from scripts.gmail_workbook import build_gmail_attachment
+from scripts.gmail_workbook import XLSX_MIME_TYPE, build_gmail_attachment
 
 
 MAX_REPORTS = 3
@@ -92,6 +97,7 @@ ENV_APPROVED_RECIPIENT = "JOBQUEST_GMAIL_APPROVED_RECIPIENT"
 ENV_GMAIL_ENABLED = "JOBQUEST_GMAIL_ENABLED"
 _GMAIL_ENABLED_TRUTHY = frozenset({"1", "true", "yes", "on"})
 _RECIPIENT_EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def gmail_enabled_setting(environ: Mapping[str, str] | None = None) -> bool:
@@ -117,6 +123,37 @@ def _disabled_feature_result() -> GmailSendResult:
         ledger_count=0,
         live_run_count=0,
     )
+
+
+def _not_authorized_result(state_path: str | Path) -> GmailSendResult:
+    """Build a fail-closed result for a live send lacking per-run authorization."""
+
+    try:
+        state = load_gmail_state(state_path)
+        ledger = GmailLedger(gmail_ledger_path(state_path))
+        entries = ledger.read()
+        return GmailSendResult(
+            allowed=False,
+            status=SEND_DENIED,
+            message="Blocked: per-run Gmail authorization is required",
+            state=state,
+            reasons=["Gmail per-run authorization is required"],
+            ledger_count=ledger.confirmed_count(entries),
+            live_run_count=ledger.live_run_count(entries),
+        )
+    except Exception as exc:  # noqa: BLE001 - missing/invalid config must not send
+        return GmailSendResult(
+            allowed=False,
+            status=SEND_MISCONFIGURED,
+            message=(
+                "Blocked: per-run Gmail authorization is required; "
+                f"configuration or ledger unavailable: {exc}"
+            ),
+            state=default_gmail_state(),
+            reasons=["Gmail per-run authorization is required"],
+            ledger_count=0,
+            live_run_count=0,
+        )
 
 
 def _validate_recipient_address(value: Any) -> str:
@@ -263,6 +300,7 @@ ALLOWED_REPORT_KEYS = {
     "recommendations",
     "tracker_rows",
     "session_finding_count",
+    "artifact",
 }
 ALLOWED_RECOMMENDATION_KEYS = {
     "job_title",
@@ -307,6 +345,19 @@ def _content_summary(report: Mapping[str, Any]) -> dict[str, Any]:
         "recommendation_count": count,
         "job_url_count": len(urls),
         "job_urls": urls,
+        "artifact": _artifact_summary(report.get("artifact")),
+    }
+
+
+def _artifact_summary(artifact: Any) -> dict[str, Any] | None:
+    if not isinstance(artifact, Mapping):
+        return None
+    return {
+        "path": _clean_text(artifact.get("path")),
+        "filename": _clean_text(artifact.get("filename")),
+        "sha256": _clean_text(artifact.get("sha256")).lower(),
+        "size": artifact.get("size"),
+        "run_id": _clean_text(artifact.get("run_id")),
     }
 
 
@@ -320,6 +371,48 @@ def validate_report_content(report: Mapping[str, Any]) -> list[str]:
     unknown = set(report) - ALLOWED_REPORT_KEYS
     if unknown:
         reasons.append("report contains non-allowlisted fields: " + ", ".join(sorted(map(str, unknown))))
+
+    if "artifact" in report:
+        artifact = report["artifact"]
+        if not isinstance(artifact, Mapping):
+            reasons.append("artifact must be an object")
+        else:
+            unknown_artifact = set(artifact) - {
+                "path",
+                "filename",
+                "sha256",
+                "size",
+                "run_id",
+            }
+            if unknown_artifact:
+                reasons.append(
+                    "artifact contains non-allowlisted fields: "
+                    + ", ".join(sorted(map(str, unknown_artifact)))
+                )
+            for key in ("filename", "sha256", "size", "run_id"):
+                if key not in artifact or artifact[key] in (None, ""):
+                    reasons.append(f"artifact.{key} is required")
+            if "path" in artifact and not isinstance(artifact["path"], str):
+                reasons.append("artifact.path must be a string")
+            artifact_sha = _clean_text(artifact.get("sha256")).lower()
+            if not _SHA256_RE.fullmatch(artifact_sha):
+                reasons.append(
+                    "artifact.sha256 must be a 64-character hexadecimal SHA256"
+                )
+            artifact_size = artifact.get("size")
+            if (
+                isinstance(artifact_size, bool)
+                or not isinstance(artifact_size, int)
+                or artifact_size <= 0
+            ):
+                reasons.append("artifact.size must be a positive integer")
+            artifact_filename = _clean_text(artifact.get("filename"))
+            if not artifact_filename.lower().endswith(".xlsx"):
+                reasons.append("artifact.filename must end in .xlsx")
+            if _clean_text(artifact.get("run_id")) != _clean_text(
+                report.get("run_id")
+            ):
+                reasons.append("artifact.run_id does not match report run_id")
 
     recommendations = report.get("recommendations")
     if not isinstance(recommendations, list) or not recommendations:
@@ -683,6 +776,65 @@ def _sync_limits(
     save_gmail_state(state_path, state)
 
 
+def _append_live_entry(ledger: GmailLedger, entry: Mapping[str, Any]) -> None:
+    """Append a new live ledger entry with per-run authorization audit markers."""
+
+    payload = dict(entry)
+    payload["authorization_source"] = "per_run"
+    payload["authorized"] = True
+    ledger.append_unlocked(payload)
+
+
+def _artifact_ledger_fields(binding: ArtifactBinding) -> dict[str, Any]:
+    artifact = binding.envelope.get("artifact")
+    if not isinstance(artifact, Mapping):
+        artifact = {
+            "path": binding.path.name,
+            "filename": binding.filename,
+            "sha256": binding.sha256,
+            "size": binding.size,
+            "run_id": binding.run_id,
+        }
+    return {
+        "artifact": dict(artifact),
+        "attachment": {
+            "filename": binding.filename,
+            "content_type": XLSX_MIME_TYPE,
+            "byte_length": binding.size,
+            "sha256": binding.sha256,
+        },
+    }
+
+
+def _entry_artifact_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
+    artifact = entry.get("artifact")
+    attachment = entry.get("attachment")
+    if isinstance(artifact, Mapping) and isinstance(attachment, Mapping):
+        return {"artifact": dict(artifact), "attachment": dict(attachment)}
+    return {}
+
+
+def _append_artifact_entry(
+    ledger: GmailLedger,
+    entry: Mapping[str, Any],
+    binding: ArtifactBinding,
+) -> None:
+    payload = dict(entry)
+    payload.update(_artifact_ledger_fields(binding))
+    _append_live_entry(ledger, payload)
+
+
+def _append_live_entry_for_binding(
+    ledger: GmailLedger,
+    entry: Mapping[str, Any],
+    binding: ArtifactBinding | None,
+) -> None:
+    if binding is not None:
+        _append_artifact_entry(ledger, entry, binding)
+    else:
+        _append_live_entry(ledger, entry)
+
+
 def _block_pilot_exhausted(
     ledger: GmailLedger,
     state_path: str | Path,
@@ -693,25 +845,28 @@ def _block_pilot_exhausted(
     run_number: int,
     report_hash: str,
     reasons: Sequence[str],
+    binding: ArtifactBinding | None = None,
 ) -> GmailSendResult:
     """Reject a new attempt after the third without consuming a fourth."""
 
     reason_text = "; ".join(list(reasons)[:3]) or "pilot attempt limit reached"
-    ledger.append_unlocked(
-        {
-            "event": "blocked",
-            "status": SEND_DENIED,
-            "run_id": run_id,
-            "run_number": run_number,
-            "report_hash": report_hash,
-            "send_id": "",
-            "message_id": "",
-            "reason": reason_text,
-            "account": "",
-            "authorization_count": ledger.confirmed_count(entries),
-            "pilot_run_count": ledger.live_run_count(entries),
-        }
-    )
+    entry = {
+        "event": "blocked",
+        "status": SEND_DENIED,
+        "run_id": run_id,
+        "run_number": run_number,
+        "report_hash": report_hash,
+        "send_id": "",
+        "message_id": "",
+        "reason": reason_text,
+        "account": "",
+        "authorization_count": ledger.confirmed_count(entries),
+        "pilot_run_count": ledger.live_run_count(entries),
+    }
+    if binding is not None:
+        _append_artifact_entry(ledger, entry, binding)
+    else:
+        _append_live_entry(ledger, entry)
     entries = ledger.read_unlocked()
     state.last_denial = reason_text
     state.last_send_status = SEND_DENIED
@@ -781,6 +936,34 @@ def _matches_reconciliation(
     entry_message_id = str(entry.get("message_id") or "")
     if entry_message_id and str(existing.get("message_id") or "") != entry_message_id:
         return False
+    entry_artifact = entry.get("artifact")
+    if isinstance(entry_artifact, Mapping):
+        expected_attachment = entry.get("attachment")
+        actual_attachment = existing.get("attachment")
+        if not isinstance(expected_attachment, Mapping):
+            return False
+        if not isinstance(actual_attachment, Mapping):
+            return False
+        for field in ("filename", "content_type", "byte_length", "sha256"):
+            if (
+                str(expected_attachment.get(field) or "").lower()
+                != str(actual_attachment.get(field) or "").lower()
+            ):
+                return False
+        if str(expected_attachment.get("sha256") or "").lower() != str(
+            entry_artifact.get("sha256") or ""
+        ).lower():
+            return False
+        existing_artifact = existing.get("artifact")
+        if isinstance(existing_artifact, Mapping):
+            for field in ("path", "filename", "sha256", "size", "run_id"):
+                if (
+                    str(existing_artifact.get(field) or "").lower()
+                    != str(entry_artifact.get(field) or "").lower()
+                ):
+                    return False
+    elif isinstance(existing.get("artifact"), Mapping):
+        return False
     return True
 
 
@@ -794,21 +977,21 @@ def _reconcile_ledger_send(
     message_id = str(existing.get("message_id") or "")
     entries = ledger.read_unlocked()
     confirmed_before = ledger.confirmed_count(entries)
-    ledger.append_unlocked(
-        {
-            "event": "reconciled",
-            "status": SEND_RECONCILED,
-            "run_id": entry.get("run_id"),
-            "run_number": int(entry.get("run_number") or 0),
-            "report_hash": entry.get("report_hash"),
-            "send_id": entry.get("send_id"),
-            "message_id": message_id,
-            "reason": "read-back reconciled",
-            "account": entry.get("account"),
-            "authorization_count": confirmed_before + 1,
-            "pilot_run_count": ledger.live_run_count(entries),
-        }
-    )
+    entry_payload = {
+        "event": "reconciled",
+        "status": SEND_RECONCILED,
+        "run_id": entry.get("run_id"),
+        "run_number": int(entry.get("run_number") or 0),
+        "report_hash": entry.get("report_hash"),
+        "send_id": entry.get("send_id"),
+        "message_id": message_id,
+        "reason": "read-back reconciled",
+        "account": entry.get("account"),
+        "authorization_count": confirmed_before + 1,
+        "pilot_run_count": ledger.live_run_count(entries),
+    }
+    entry_payload.update(_entry_artifact_fields(entry))
+    _append_live_entry(ledger, entry_payload)
     entries = ledger.read_unlocked()
     state.last_send_status = SEND_RECONCILED
     state.uncertain_run_id = ""
@@ -854,24 +1037,27 @@ def _deny(
     message_id: str = "",
     disable: bool = False,
     disable_reason: str = "",
+    binding: ArtifactBinding | None = None,
 ) -> GmailSendResult:
     reason_text = "; ".join(list(reasons)[:3]) or "Gmail report denied"
     entries = ledger.read_unlocked()
-    ledger.append_unlocked(
-        {
-            "event": "denied",
-            "status": SEND_DENIED,
-            "run_id": run_id,
-            "run_number": run_number,
-            "report_hash": report_hash,
-            "send_id": send_id,
-            "message_id": message_id,
-            "reason": reason_text,
-            "account": "",
-            "authorization_count": ledger.confirmed_count(entries),
-            "pilot_run_count": ledger.live_run_count(entries),
-        }
-    )
+    entry = {
+        "event": "denied",
+        "status": SEND_DENIED,
+        "run_id": run_id,
+        "run_number": run_number,
+        "report_hash": report_hash,
+        "send_id": send_id,
+        "message_id": message_id,
+        "reason": reason_text,
+        "account": "",
+        "authorization_count": ledger.confirmed_count(entries),
+        "pilot_run_count": ledger.live_run_count(entries),
+    }
+    if binding is not None:
+        _append_artifact_entry(ledger, entry, binding)
+    else:
+        _append_live_entry(ledger, entry)
     entries = ledger.read_unlocked()
     state.last_denial = reason_text
     state.last_send_status = SEND_DENIED
@@ -893,7 +1079,7 @@ def _deny(
 
 
 def send_gmail_report(
-    report: Mapping[str, Any],
+    report: Mapping[str, Any] | None,
     *,
     state_path: str | Path,
     run_id: str,
@@ -901,7 +1087,9 @@ def send_gmail_report(
     sender: GmailSender | None = None,
     checklist_failures: Sequence[str] = (),
     read_back: Callable[[Any], Mapping[str, Any] | None] | None = None,
+    send_authorized: bool = False,
     dry_run: bool = False,
+    artifact: Mapping[str, Any] | None = None,
 ) -> GmailSendResult:
     """Validate, serialize, persist intent, send, and persist the result.
 
@@ -911,14 +1099,69 @@ def send_gmail_report(
     third confirmed send auto-disables Gmail.
 
     Live sends require the explicit JOBQUEST_GMAIL_ENABLED feature setting in
-    addition to persisted pilot authorization. The setting defaults to false
-    and is never implied by the pilot state; disabling it blocks sends even
-    when the state file is authorized and credentials are available.
+    addition to persisted pilot authorization and the caller's per-run
+    ``send_authorized`` flag. The global setting defaults to false and is
+    never implied by the pilot state; disabling it blocks sends even when the
+    state file is authorized and credentials are available. Dry runs are
+    non-mutating previews and do not consume or require per-run authorization.
+
+    Pass either a curated report or an explicitly approved ``artifact`` mapping
+    with ``path``, ``sha256`` and ``run_id``. An artifact is validated in the
+    trusted reports directory, its exact bytes are hashed and attached without
+    regeneration, and its identity/SHA256 are bound to the report envelope and
+    ledger. The two alternatives are mutually exclusive.
     """
 
     if not dry_run and not gmail_enabled_setting():
         return _disabled_feature_result()
+    if not dry_run and not send_authorized:
+        return _not_authorized_result(state_path)
+    if dry_run and not gmail_enabled_setting():
+        return GmailSendResult(
+            allowed=False,
+            status=SEND_DENIED,
+            message="Blocked: Gmail is not enabled",
+            state=default_gmail_state(),
+            reasons=[BLOCKED_NO_CONFIG],
+            ledger_count=0,
+            live_run_count=0,
+            dry_run=True,
+        )
+    if report is None and artifact is None:
+        return _misconfigured(
+            default_gmail_state(),
+            "Gmail send requires either a report or an approved artifact",
+        )
+    if report is not None and artifact is not None:
+        return GmailSendResult(
+            allowed=False,
+            status=SEND_DENIED,
+            message="Blocked: report and artifact are mutually exclusive",
+            state=default_gmail_state(),
+            reasons=["report and artifact are mutually exclusive"],
+            ledger_count=0,
+            live_run_count=0,
+        )
 
+    binding: ArtifactBinding | None = None
+    attachment: Mapping[str, Any] | None = None
+    if artifact is not None:
+        try:
+            binding = load_artifact_report(artifact, run_number=run_number)
+        except ArtifactValidationError as exc:
+            return GmailSendResult(
+                allowed=False,
+                status=SEND_DENIED,
+                message=str(exc),
+                state=default_gmail_state(),
+                reasons=[str(exc)],
+                ledger_count=0,
+                live_run_count=0,
+            )
+        report = binding.envelope
+        attachment = binding.attachment
+
+    assert report is not None
     ledger = GmailLedger(gmail_ledger_path(state_path))
     try:
         with ledger.transaction(exclusive=not dry_run, timeout=5.0):
@@ -1068,6 +1311,7 @@ def send_gmail_report(
                         run_number=run_number,
                         report_hash=digest,
                         reasons=[BLOCKED_PILOT_LIMIT],
+                        binding=binding,
                     )
                 if confirmed >= MAX_REPORTS:
                     return _block_pilot_exhausted(
@@ -1079,6 +1323,7 @@ def send_gmail_report(
                         run_number=run_number,
                         report_hash=digest,
                         reasons=[BLOCKED_AUTH_LIMIT],
+                        binding=binding,
                     )
                 if not callable(read_back):
                     return GmailSendResult(
@@ -1106,21 +1351,23 @@ def send_gmail_report(
             confirmed, live_runs = _ledger_counts(entries)
 
             if not report.get("recommendations"):
-                ledger.append_unlocked(
-                    {
-                        "event": "not_required",
-                        "status": SEND_NOT_REQUIRED,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": "",
-                        "message_id": "",
-                        "reason": "No recommendations; no report required",
-                        "account": "",
-                        "authorization_count": confirmed,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "not_required",
+                    "status": SEND_NOT_REQUIRED,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": "",
+                    "message_id": "",
+                    "reason": "No recommendations; no report required",
+                    "account": "",
+                    "authorization_count": confirmed,
+                    "pilot_run_count": live_runs + 1,
+                }
+                if binding is not None:
+                    _append_artifact_entry(ledger, entry, binding)
+                else:
+                    _append_live_entry(ledger, entry)
                 entries = ledger.read_unlocked()
                 state.last_send_status = SEND_NOT_REQUIRED
                 state.last_run_id = run_id
@@ -1147,21 +1394,23 @@ def send_gmail_report(
             )
             if reasons:
                 reason_text = "; ".join(list(reasons)[:3])
-                ledger.append_unlocked(
-                    {
-                        "event": "denied",
-                        "status": SEND_DENIED,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": "",
-                        "message_id": "",
-                        "reason": reason_text,
-                        "account": "",
-                        "authorization_count": confirmed,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "denied",
+                    "status": SEND_DENIED,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": "",
+                    "message_id": "",
+                    "reason": reason_text,
+                    "account": "",
+                    "authorization_count": confirmed,
+                    "pilot_run_count": live_runs + 1,
+                }
+                if binding is not None:
+                    _append_artifact_entry(ledger, entry, binding)
+                else:
+                    _append_live_entry(ledger, entry)
                 entries = ledger.read_unlocked()
                 state.last_denial = reason_text
                 state.last_send_status = SEND_DENIED
@@ -1177,7 +1426,10 @@ def send_gmail_report(
                 )
 
             try:
-                attachment = build_gmail_attachment(report, run_id=run_id)
+                if attachment is None:
+                    attachment = build_gmail_attachment(
+                        report, run_id=run_id
+                    )
             except Exception as exc:
                 return _deny(
                     ledger,
@@ -1187,6 +1439,7 @@ def send_gmail_report(
                     run_number=run_number,
                     report_hash=digest,
                     reasons=[f"Excel attachment generation failed: {exc}"],
+                    binding=binding,
                 )
 
             if not configured_recipient:
@@ -1195,22 +1448,22 @@ def send_gmail_report(
                     "Gmail approved recipient is not configured or valid",
                 )
 
+            assert attachment is not None
             send_id = f"gmail-{ledger.next_seq_unlocked():03d}"
-            ledger.append_unlocked(
-                {
-                    "event": "intent",
-                    "status": SEND_INTENT,
-                    "run_id": run_id,
-                    "run_number": run_number,
-                    "report_hash": digest,
-                    "send_id": send_id,
-                    "message_id": "",
-                    "reason": "",
-                    "account": "",
-                    "authorization_count": confirmed,
-                    "pilot_run_count": live_runs + 1,
-                }
-            )
+            entry = {
+                "event": "intent",
+                "status": SEND_INTENT,
+                "run_id": run_id,
+                "run_number": run_number,
+                "report_hash": digest,
+                "send_id": send_id,
+                "message_id": "",
+                "reason": "",
+                "account": "",
+                "authorization_count": confirmed,
+                "pilot_run_count": live_runs + 1,
+            }
+            _append_live_entry_for_binding(ledger, entry, binding)
             entries = ledger.read_unlocked()
             state.last_run_id = run_id
             state.last_report_hash = digest
@@ -1233,21 +1486,20 @@ def send_gmail_report(
                 )
             except GmailNotConfigured as exc:
                 reason = str(exc)
-                ledger.append_unlocked(
-                    {
-                        "event": "denied",
-                        "status": SEND_DENIED,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": send_id,
-                        "message_id": "",
-                        "reason": reason,
-                        "account": "",
-                        "authorization_count": confirmed,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "denied",
+                    "status": SEND_DENIED,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": send_id,
+                    "message_id": "",
+                    "reason": reason,
+                    "account": "",
+                    "authorization_count": confirmed,
+                    "pilot_run_count": live_runs + 1,
+                }
+                _append_live_entry_for_binding(ledger, entry, binding)
                 entries = ledger.read_unlocked()
                 state.last_denial = reason
                 state.last_send_status = SEND_DENIED
@@ -1264,21 +1516,20 @@ def send_gmail_report(
                 )
             except Exception as exc:  # noqa: BLE001 - uncertainty must not be success
                 reason = f"send uncertain: {exc}"
-                ledger.append_unlocked(
-                    {
-                        "event": "uncertain",
-                        "status": SEND_UNCERTAIN,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": send_id,
-                        "message_id": "",
-                        "reason": reason,
-                        "account": "",
-                        "authorization_count": confirmed,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "uncertain",
+                    "status": SEND_UNCERTAIN,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": send_id,
+                    "message_id": "",
+                    "reason": reason,
+                    "account": "",
+                    "authorization_count": confirmed,
+                    "pilot_run_count": live_runs + 1,
+                }
+                _append_live_entry_for_binding(ledger, entry, binding)
                 entries = ledger.read_unlocked()
                 state.last_send_status = SEND_UNCERTAIN
                 state.uncertain_run_id = run_id
@@ -1310,21 +1561,20 @@ def send_gmail_report(
             if response_status in {"sent", "accepted", "ok"}:
                 if read_back is None:
                     reason = "read-back is required for a confirmed Gmail send"
-                    ledger.append_unlocked(
-                        {
-                            "event": "uncertain",
-                            "status": SEND_UNCERTAIN,
-                            "run_id": run_id,
-                            "run_number": run_number,
-                            "report_hash": digest,
-                            "send_id": send_id,
-                            "message_id": message_id,
-                            "reason": reason,
-                            "account": "",
-                            "authorization_count": confirmed,
-                            "pilot_run_count": live_runs + 1,
-                        }
-                    )
+                    entry = {
+                        "event": "uncertain",
+                        "status": SEND_UNCERTAIN,
+                        "run_id": run_id,
+                        "run_number": run_number,
+                        "report_hash": digest,
+                        "send_id": send_id,
+                        "message_id": message_id,
+                        "reason": reason,
+                        "account": "",
+                        "authorization_count": confirmed,
+                        "pilot_run_count": live_runs + 1,
+                    }
+                    _append_live_entry_for_binding(ledger, entry, binding)
                     entries = ledger.read_unlocked()
                     state.last_send_status = SEND_UNCERTAIN
                     state.uncertain_run_id = run_id
@@ -1351,21 +1601,20 @@ def send_gmail_report(
                 )
                 if not _matches_reconciliation(existing, latest or {}):
                     reason = "read-back did not confirm the send"
-                    ledger.append_unlocked(
-                        {
-                            "event": "uncertain",
-                            "status": SEND_UNCERTAIN,
-                            "run_id": run_id,
-                            "run_number": run_number,
-                            "report_hash": digest,
-                            "send_id": send_id,
-                            "message_id": message_id,
-                            "reason": reason,
-                            "account": "",
-                            "authorization_count": confirmed,
-                            "pilot_run_count": live_runs + 1,
-                        }
-                    )
+                    entry = {
+                        "event": "uncertain",
+                        "status": SEND_UNCERTAIN,
+                        "run_id": run_id,
+                        "run_number": run_number,
+                        "report_hash": digest,
+                        "send_id": send_id,
+                        "message_id": message_id,
+                        "reason": reason,
+                        "account": "",
+                        "authorization_count": confirmed,
+                        "pilot_run_count": live_runs + 1,
+                    }
+                    _append_live_entry_for_binding(ledger, entry, binding)
                     entries = ledger.read_unlocked()
                     state.last_send_status = SEND_UNCERTAIN
                     state.uncertain_run_id = run_id
@@ -1385,21 +1634,20 @@ def send_gmail_report(
                     )
                 message_id = str(existing.get("message_id") or message_id)  # type: ignore[union-attr]
 
-                ledger.append_unlocked(
-                    {
-                        "event": "sent",
-                        "status": SEND_SENT,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": send_id,
-                        "message_id": message_id,
-                        "reason": "",
-                        "account": "",
-                        "authorization_count": confirmed + 1,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "sent",
+                    "status": SEND_SENT,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": send_id,
+                    "message_id": message_id,
+                    "reason": "",
+                    "account": "",
+                    "authorization_count": confirmed + 1,
+                    "pilot_run_count": live_runs + 1,
+                }
+                _append_live_entry_for_binding(ledger, entry, binding)
                 entries = ledger.read_unlocked()
                 state.authorization_count = confirmed + 1
                 state.pilot_run_count = ledger.live_run_count(entries)
@@ -1421,21 +1669,20 @@ def send_gmail_report(
 
             if response_status in {"denied", "rejected", "error"}:
                 reason = _clean_text(response.get("reason")) or "provider denied the send"
-                ledger.append_unlocked(
-                    {
-                        "event": "denied",
-                        "status": SEND_DENIED,
-                        "run_id": run_id,
-                        "run_number": run_number,
-                        "report_hash": digest,
-                        "send_id": send_id,
-                        "message_id": message_id,
-                        "reason": reason,
-                        "account": "",
-                        "authorization_count": confirmed,
-                        "pilot_run_count": live_runs + 1,
-                    }
-                )
+                entry = {
+                    "event": "denied",
+                    "status": SEND_DENIED,
+                    "run_id": run_id,
+                    "run_number": run_number,
+                    "report_hash": digest,
+                    "send_id": send_id,
+                    "message_id": message_id,
+                    "reason": reason,
+                    "account": "",
+                    "authorization_count": confirmed,
+                    "pilot_run_count": live_runs + 1,
+                }
+                _append_live_entry_for_binding(ledger, entry, binding)
                 entries = ledger.read_unlocked()
                 state.last_denial = reason
                 state.last_send_status = SEND_DENIED
@@ -1453,21 +1700,20 @@ def send_gmail_report(
                 )
 
             reason = "provider response could not be confirmed"
-            ledger.append_unlocked(
-                {
-                    "event": "uncertain",
-                    "status": SEND_UNCERTAIN,
-                    "run_id": run_id,
-                    "run_number": run_number,
-                    "report_hash": digest,
-                    "send_id": send_id,
-                    "message_id": message_id,
-                    "reason": reason,
-                    "account": "",
-                    "authorization_count": confirmed,
-                    "pilot_run_count": live_runs + 1,
-                }
-            )
+            entry = {
+                "event": "uncertain",
+                "status": SEND_UNCERTAIN,
+                "run_id": run_id,
+                "run_number": run_number,
+                "report_hash": digest,
+                "send_id": send_id,
+                "message_id": message_id,
+                "reason": reason,
+                "account": "",
+                "authorization_count": confirmed,
+                "pilot_run_count": live_runs + 1,
+            }
+            _append_live_entry_for_binding(ledger, entry, binding)
             entries = ledger.read_unlocked()
             state.last_send_status = SEND_UNCERTAIN
             state.uncertain_run_id = run_id
@@ -1500,14 +1746,72 @@ def send_gmail_report(
 
 
 def dry_run_gmail_report(
-    report: Mapping[str, Any],
+    report: Mapping[str, Any] | None,
     *,
     state_path: str | Path,
     run_id: str,
     run_number: int,
     checklist_failures: Sequence[str] = (),
+    artifact: Mapping[str, Any] | None = None,
 ) -> GmailDryRunResult:
-    """Build and validate a report without sending or writing ledger state."""
+    """Build and validate a report or approved artifact without sending."""
+
+    if report is None and artifact is None:
+        return GmailDryRunResult(
+            allowed=False,
+            status=SEND_MISCONFIGURED,
+            message="Gmail dry run requires either a report or an approved artifact",
+            recipient="",
+            run_id=run_id,
+            content_summary={},
+            pilot={},
+            reasons=["Gmail dry run requires either a report or an approved artifact"],
+            would_send=False,
+        )
+    if report is not None and artifact is not None:
+        return GmailDryRunResult(
+            allowed=False,
+            status=SEND_DENIED,
+            message="Blocked: report and artifact are mutually exclusive",
+            recipient="",
+            run_id=run_id,
+            content_summary=_content_summary(report),
+            pilot={},
+            reasons=["report and artifact are mutually exclusive"],
+            would_send=False,
+        )
+    if artifact is not None:
+        try:
+            binding = load_artifact_report(artifact, run_number=run_number)
+        except ArtifactValidationError as exc:
+            return GmailDryRunResult(
+                allowed=False,
+                status=SEND_DENIED,
+                message=str(exc),
+                recipient="",
+                run_id=run_id,
+                content_summary=_content_summary(
+                    {"run_id": run_id, "artifact": artifact}
+                ),
+                pilot={},
+                reasons=[str(exc)],
+                would_send=False,
+            )
+        report = binding.envelope
+
+    assert report is not None
+    if not gmail_enabled_setting():
+        return GmailDryRunResult(
+            allowed=False,
+            status=SEND_DENIED,
+            message="Blocked: Gmail is not enabled",
+            recipient="",
+            run_id=run_id,
+            content_summary=_content_summary(report),
+            pilot={},
+            reasons=[BLOCKED_NO_CONFIG],
+            would_send=False,
+        )
 
     ledger = GmailLedger(gmail_ledger_path(state_path))
     try:

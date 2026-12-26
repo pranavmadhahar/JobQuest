@@ -153,6 +153,8 @@ class PipelineDependencies:
     gmail_sender: Any | None = None
     gmail_run_number: int = 0
     gmail_dry_run: bool = False
+    gmail_send_authorized: bool = False
+    gmail_artifact: Mapping[str, Any] | None = None
     opportunity_repository: Any | None = None
     run_repository: Any | None = None
     run_checkpoint_repository: Any | None = None
@@ -286,6 +288,23 @@ def _default_evaluation_handler(
     else:
         recommendation = derive_recommendation(overall)
 
+    limitations = []
+    if technical == "Insufficient Evidence":
+        limitations.append(
+            "The supplied opportunity record does not establish technical alignment."
+        )
+    if experience == "Insufficient Evidence":
+        limitations.append(
+            "The supplied opportunity record does not establish experience eligibility."
+        )
+    evidence = {
+        "basis": "offline_fixture",
+        "stage": stage,
+        "prior_version": (prior or {}).get("version"),
+    }
+    if limitations:
+        evidence["limitations"] = limitations
+
     return {
         "technical_alignment": technical,
         "experience_eligibility": experience,
@@ -302,11 +321,7 @@ def _default_evaluation_handler(
         "barrier_evidence": opportunity.get("barrier_evidence") or {},
         "barrier_confidence": str(opportunity.get("barrier_confidence") or ""),
         "reason_codes": opportunity.get("reason_codes", []),
-        "evidence": {
-            "basis": "offline_fixture",
-            "stage": stage,
-            "prior_version": (prior or {}).get("version"),
-        },
+        "evidence": evidence,
         "experience_assessment": opportunity.get("experience_assessment", ""),
         "match_explanation": opportunity.get("match_explanation", ""),
         "key_gaps": opportunity.get("key_gaps", ""),
@@ -786,26 +801,37 @@ def _attempt_gmail(
     When ``gmail_dry_run`` is true, the report is built and validated without
     sending or writing the state; ``DryRun`` is returned when a send would be
     allowed, ``NotRequired`` when no report is required, and ``Denied`` or
-    ``Misconfigured`` otherwise.
+    ``Misconfigured`` otherwise. A live run without the per-run authorization
+    flag returns ``Disabled`` before reading state, building a report, or
+    invoking a sender; it cannot consume a ledger intent or pilot attempt.
     """
+
+    if not dependencies.gmail_dry_run and not dependencies.gmail_send_authorized:
+        return "Disabled"
+
+    artifact = dependencies.gmail_artifact
 
     if dependencies.gmail_dry_run:
         if not dependencies.gmail_state_path or run_number <= 0:
             return "Misconfigured"
         if not Path(dependencies.gmail_state_path).exists():
             return "Misconfigured"
-        try:
-            report = build_gmail_report(result, run_number=run_number)
-        except GmailValidationError:
-            return "Denied"
-        except Exception:
-            return "Misconfigured"
+        if artifact is None:
+            try:
+                report = build_gmail_report(result, run_number=run_number)
+            except GmailValidationError:
+                return "Denied"
+            except Exception:
+                return "Misconfigured"
+        else:
+            report = None
         dry = dry_run_gmail_report(
             report,
             state_path=dependencies.gmail_state_path,
             run_id=run_id,
             run_number=run_number,
             checklist_failures=checklist_failures,
+            artifact=artifact,
         )
         if dry.status == "NotRequired":
             return "NotRequired"
@@ -828,12 +854,15 @@ def _attempt_gmail(
     if dependencies.gmail_sender is None:
         return "Misconfigured"
 
-    try:
-        report = build_gmail_report(result, run_number=run_number)
-    except GmailValidationError:
-        return "Denied"
-    except Exception:
-        return "Misconfigured"
+    if artifact is None:
+        try:
+            report = build_gmail_report(result, run_number=run_number)
+        except GmailValidationError:
+            return "Denied"
+        except Exception:
+            return "Misconfigured"
+    else:
+        report = None
 
     send = send_gmail_report(
         report,
@@ -843,6 +872,8 @@ def _attempt_gmail(
         sender=dependencies.gmail_sender,
         checklist_failures=checklist_failures,
         read_back=dependencies.gmail_read_back,
+        send_authorized=True,
+        artifact=artifact,
     )
     if send.status in {"Sent", "Reconciled"}:
         return "Sent"
@@ -2422,7 +2453,13 @@ def _run_pipeline_impl(
     stages["research_verification"] = (
         "pending" if mandatory_pending else "completed"
     )
-    stages["final"] = "pending" if retain_missing_final else "completed"
+    stages["final"] = (
+        "pending"
+        if scope_to_input_raw_listings or retain_missing_final
+        else "completed"
+    )
+    if scope_to_input_raw_listings:
+        stages["assessment_finalization"] = "pending"
 
     # Ranking uses final persisted assessments only.
     final_evaluations = [
@@ -2508,7 +2545,13 @@ def _run_pipeline_impl(
     stages["l2"] = "completed" if not missing_l2 else "pending"
     stages["preliminary"] = "completed" if not preliminary_pending else "pending"
     stages["research_verification"] = "pending" if mandatory_pending else "completed"
-    stages["final"] = "pending" if retain_missing_final else "completed"
+    stages["final"] = (
+        "pending"
+        if scope_to_input_raw_listings or retain_missing_final
+        else "completed"
+    )
+    if scope_to_input_raw_listings:
+        stages["assessment_finalization"] = "pending"
 
     coverage = {
         "raw_listings": len(raw_listings),
@@ -2606,7 +2649,9 @@ def _run_pipeline_impl(
         # Assessment workflows are only eligible for the explicit, durable
         # finalize gate after the committed result/readback reconciliation.
         status = "ReadyToFinalize"
-    stages["reporting"] = "completed"
+    stages["reporting"] = (
+        "pending" if scope_to_input_raw_listings else "completed"
+    )
 
     run_record = {
         "run_id": run_id,
@@ -2616,8 +2661,8 @@ def _run_pipeline_impl(
             candidate.get("schema_version") or "1"
         ),
         "sources_configured": len(raw_listings),
-        "sources_successfully_searched": len(raw_listings),
-        "sources_with_errors": 0,
+        "sources_successfully_searched": len(saved_raw),
+        "sources_with_errors": len(invalid_raw_listings),
         "jobs_discovered": len(opportunities),
         "jobs_evaluated": len(
             [

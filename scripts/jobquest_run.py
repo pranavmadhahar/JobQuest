@@ -151,6 +151,8 @@ _REPORTING_FIELDS = {
     "gmail_run_number",
     "gmail_enabled",
     "gmail_dry_run",
+    "gmail_send_authorized",
+    "gmail_artifact",
 }
 
 _HANDLER_FIELDS = {"l2", "evaluation"}
@@ -627,6 +629,43 @@ def _normalize_request(request: Mapping[str, Any]) -> dict[str, Any]:
         reporting["gmail_dry_run"] = _require_bool(
             reporting["gmail_dry_run"], "reporting.gmail_dry_run"
         )
+    if "gmail_send_authorized" in reporting:
+        reporting["gmail_send_authorized"] = _require_bool(
+            reporting["gmail_send_authorized"],
+            "reporting.gmail_send_authorized",
+        )
+    if reporting.get("gmail_artifact") is not None:
+        artifact = _require_mapping(
+            reporting["gmail_artifact"], "reporting.gmail_artifact"
+        )
+        unknown_artifact = set(artifact) - {"path", "sha256", "run_id"}
+        if unknown_artifact:
+            raise InvalidRequestError(
+                "unknown reporting.gmail_artifact field(s): "
+                + ", ".join(sorted(unknown_artifact))
+            )
+        artifact_path = _require_string(
+            artifact.get("path"), "reporting.gmail_artifact.path"
+        )
+        artifact_sha256 = _require_string(
+            artifact.get("sha256"), "reporting.gmail_artifact.sha256"
+        ).lower()
+        artifact_run_id = _require_string(
+            artifact.get("run_id"), "reporting.gmail_artifact.run_id"
+        )
+        if (
+            len(artifact_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in artifact_sha256)
+        ):
+            raise InvalidRequestError(
+                "reporting.gmail_artifact.sha256 must be a 64-character "
+                "hexadecimal SHA256"
+            )
+        reporting["gmail_artifact"] = {
+            "path": artifact_path,
+            "sha256": artifact_sha256,
+            "run_id": artifact_run_id,
+        }
     if "gmail_run_number" in reporting:
         reporting["gmail_run_number"] = _require_int(
             reporting["gmail_run_number"],
@@ -696,9 +735,11 @@ def build_dependencies(
     run_history_writer: Any | None = None,
     gmail_state_path: str | Path | None = None,
     gmail_sender: Any | None = None,
-    gmail_read_back: Callable[[str], Mapping[str, Any] | None] | None = None,
+    gmail_read_back: Callable[[Any], Mapping[str, Any] | None] | None = None,
     gmail_run_number: int = 0,
     gmail_dry_run: bool = False,
+    gmail_send_authorized: bool = False,
+    gmail_artifact: Mapping[str, Any] | None = None,
 ) -> tuple[Any, PipelineDependencies]:
     """Build one PostgreSQL connection and its shared repositories/ledger."""
 
@@ -722,6 +763,8 @@ def build_dependencies(
             gmail_read_back=gmail_read_back,
             gmail_run_number=gmail_run_number,
             gmail_dry_run=gmail_dry_run,
+            gmail_send_authorized=gmail_send_authorized,
+            gmail_artifact=gmail_artifact,
         )
         return connection, dependencies
     except Exception:
@@ -767,6 +810,7 @@ class _SheetsTrackerWriter:
         self._service = service
         self._spreadsheet_id = spreadsheet_id
         self._tracker_sheet = tracker_sheet
+        self.last_summary: dict[str, Any] = {}
 
     @staticmethod
     def _row_to_opportunity(row: Any) -> dict[str, Any] | None:
@@ -774,6 +818,14 @@ class _SheetsTrackerWriter:
             return dict(row)
         values = list(row)
         if len(values) == len(TRACKER_V2_HEADERS):
+            url_verification_status = values[11]
+            if url_verification_status == "not_checked" and values[10]:
+                url_verification_status = "Available but not verified"
+            final_suitability = (
+                values[27]
+                if str(values[31]).strip().lower() == "final"
+                else ""
+            )
             return {
                 "opportunity_id": values[0],
                 "job_id": values[0],
@@ -788,10 +840,10 @@ class _SheetsTrackerWriter:
                 "job_sources": values[9],
                 "canonical_url": values[10],
                 "job_url": values[10],
-                "url_verification_status": values[11],
+                "url_verification_status": url_verification_status,
                 "first_seen_at": values[12],
                 "date_discovered": values[12],
-                "suitability": values[13],
+                "suitability": values[13] or final_suitability,
                 "confidence": values[14],
                 "experience_assessment": values[15],
                 "match_explanation": values[16],
@@ -857,6 +909,21 @@ class _SheetsTrackerWriter:
                 return "uncertain"
             opportunities.append(opportunity)
 
+        input_count = len(opportunities)
+        latest_by_id: dict[str, dict[str, Any]] = {}
+        unkeyed: list[dict[str, Any]] = []
+        for opportunity in opportunities:
+            stable_id = str(
+                opportunity.get("opportunity_id") or opportunity.get("job_id") or ""
+            ).strip()
+            if stable_id:
+                latest_by_id[stable_id] = opportunity
+            else:
+                unkeyed.append(opportunity)
+        unique_opportunities = [*latest_by_id.values(), *unkeyed]
+        deduplicated_count = input_count - len(unique_opportunities)
+        opportunities = unique_opportunities
+
         try:
             variant = self._tracker_variant()
         except Exception:
@@ -879,6 +946,11 @@ class _SheetsTrackerWriter:
                 )
         except Exception:
             return "uncertain"
+        self.last_summary = dict(summary)
+        self.last_summary["seen"] = input_count
+        self.last_summary["duplicates_in_run"] = int(
+            summary.get("duplicates_in_run", 0) or 0
+        ) + deduplicated_count
         if (
             summary.get("errors")
             or summary.get("ambiguous")
@@ -965,6 +1037,18 @@ class _SheetsRunHistoryWriter:
         except Exception:
             return "uncertain"
         return "appended"
+
+    def update(self, run_id: str, run_row: Sequence[Any]) -> str:
+        try:
+            return jobquest_sheets.update_run_history_row(
+                self._service,
+                self._spreadsheet_id,
+                self._run_sheet,
+                run_id,
+                list(run_row),
+            )
+        except Exception:
+            return "uncertain"
 
 
 def _build_sheets_adapters(
@@ -1126,7 +1210,8 @@ def _build_reporting(
     }
     if gmail_keys & reporting.keys():
         # The request is the source of truth for Gmail enablement. A path alone
-        # does not activate Gmail; it must be explicitly enabled and authorized.
+        # does not activate Gmail; it must be explicitly enabled. Per-run
+        # authorization is a separate, mandatory live gate.
         gmail_enabled = bool(reporting.get("gmail_enabled", False))
         state_path = reporting.get("gmail_state_path") if gmail_enabled else None
         run_number = int(reporting.get("gmail_run_number", 0) or 0) if gmail_enabled else 0
@@ -1219,9 +1304,11 @@ def run_request(
     run_history_writer: Any | None = None,
     gmail_state_path: str | Path | None = None,
     gmail_sender: Any | None = None,
-    gmail_read_back: Callable[[str], Mapping[str, Any] | None] | None = None,
+    gmail_read_back: Callable[[Any], Mapping[str, Any] | None] | None = None,
     gmail_run_number: int = 0,
     gmail_dry_run: bool = False,
+    gmail_send_authorized: bool | None = None,
+    gmail_artifact: Mapping[str, Any] | None = None,
     pipeline_runner: Callable[..., PipelineResult | Mapping[str, Any]] | None = None,
     allow_offline_handlers: bool = False,
 ) -> tuple[dict[str, Any], int]:
@@ -1241,6 +1328,8 @@ def run_request(
         gmail_read_back=gmail_read_back,
         gmail_run_number=gmail_run_number,
         gmail_dry_run=gmail_dry_run,
+        gmail_send_authorized=gmail_send_authorized,
+        gmail_artifact=gmail_artifact,
         pipeline_runner=pipeline_runner,
         allow_offline_handlers=allow_offline_handlers,
     )
@@ -1258,9 +1347,11 @@ def _run_request_body(
     run_history_writer: Any | None = None,
     gmail_state_path: str | Path | None = None,
     gmail_sender: Any | None = None,
-    gmail_read_back: Callable[[str], Mapping[str, Any] | None] | None = None,
+    gmail_read_back: Callable[[Any], Mapping[str, Any] | None] | None = None,
     gmail_run_number: int = 0,
     gmail_dry_run: bool = False,
+    gmail_send_authorized: bool | None = None,
+    gmail_artifact: Mapping[str, Any] | None = None,
     pipeline_runner: Callable[..., PipelineResult | Mapping[str, Any]] | None = None,
     allow_offline_handlers: bool = False,
 ) -> tuple[dict[str, Any], int]:
@@ -1283,9 +1374,26 @@ def _run_request_body(
         gmail_dry_run = bool(
             normalized.get("reporting", {}).get("gmail_dry_run", gmail_dry_run)
         )
+        request_authorized = normalized.get("reporting", {}).get(
+            "gmail_send_authorized"
+        )
+        if request_authorized is not None:
+            gmail_send_authorized = bool(request_authorized)
+        elif gmail_send_authorized is None and dependencies is None:
+            gmail_send_authorized = False
         owns_connection = False
         active_connection: Any | None = None
         active_dependencies = dependencies
+
+        request_artifact = normalized["reporting"].get("gmail_artifact")
+        if request_artifact is not None:
+            active_artifact: Mapping[str, Any] | None = request_artifact
+        elif gmail_artifact is not None:
+            active_artifact = gmail_artifact
+        elif dependencies is not None:
+            active_artifact = dependencies.gmail_artifact
+        else:
+            active_artifact = None
 
         if active_dependencies is None:
             active_connection, active_dependencies = build_dependencies(
@@ -1296,6 +1404,8 @@ def _run_request_body(
                 gmail_read_back=gmail_read_back,
                 gmail_run_number=gmail_run_number,
                 gmail_dry_run=gmail_dry_run,
+                gmail_send_authorized=gmail_send_authorized or False,
+                gmail_artifact=active_artifact,
             )
             owns_connection = bool(active_dependencies.owns_connection)
         else:
@@ -1310,7 +1420,11 @@ def _run_request_body(
                 )
                 owns_connection = True
 
-        active_dependencies = replace(active_dependencies, gmail_dry_run=gmail_dry_run)
+        active_dependencies = replace(
+            active_dependencies,
+            gmail_dry_run=gmail_dry_run,
+            gmail_artifact=active_artifact,
+        )
         if l2_correction_handler is not None:
             active_dependencies = replace(
                 active_dependencies,
@@ -1400,6 +1514,8 @@ def _run_request_body(
         active_dependencies.gmail_sender = effective_gmail_sender
         active_dependencies.gmail_read_back = effective_gmail_read_back
         active_dependencies.gmail_run_number = effective_gmail_run_number
+        if gmail_send_authorized is not None:
+            active_dependencies.gmail_send_authorized = bool(gmail_send_authorized)
         if sheets_adapter is not None:
             active_dependencies.sheets_writer = sheets_adapter
         if history_adapter is not None:

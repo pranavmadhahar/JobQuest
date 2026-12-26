@@ -1,31 +1,138 @@
-"""Disposable PostgreSQL integration tests for migrations 0001-0005.
+"""Destructive PostgreSQL integration tests for migrations 0001-0009.
 
-These tests are skipped unless JOBQUEST_IT_DATABASE_URL points at a disposable
-database with migrations 0001-0005 applied. They never create, drop, or repair
-the operational database. Prepare a disposable database and run:
+These tests run only against a dedicated, explicitly designated throwaway
+database named jobquest_it_destructive_<lowercase-alnum> with migrations
+0001-0009 applied. Set JOBQUEST_IT_DESTRUCTIVE_TEST_DB to that same name.
+The autouse fixture fails closed unless the target is loopback/jobquest/5432,
+carries the explicit designation, contains no prepared reconciliation,
+scope-revision or work-item rows, and is neither production nor the ordinary
+working disposable database. The migration ledger is preserved by the
+truncation, but all other public tables are emptied before each test.
 
-    createdb jobquest_it_stage3
+Prepare the dedicated database and run (as the restricted jobquest role):
+
+    createdb --owner=jobquest --encoding=UTF8 \
+      --lc-collate=en_US.utf8 --lc-ctype=en_US.utf8 \
+      --template=template0 --connection-limit=10 \
+      jobquest_it_destructive_<suffix>
     JOBQUEST_DATABASE_URL=... python -m scripts.migrate
-    JOBQUEST_IT_DATABASE_URL=... pytest tests/test_jobquest_postgres_integration.py -q
+    JOBQUEST_IT_DATABASE_URL=... \
+    JOBQUEST_IT_DESTRUCTIVE_TEST_DB=jobquest_it_destructive_<suffix> \
+    pytest tests/test_jobquest_postgres_integration.py -q
+
+Use a passwordless JOBQUEST_DATABASE_URL with PGPASSFILE supplying the
+jobquest password; the guard rejects embedded DSN passwords and any query
+parameters other than sslmode.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, LiteralString
 
 import psycopg
 import pytest
+from psycopg import sql
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from destructive_db_guard import (
+    DestructiveDatabaseError,
+    assert_workflow_free,
+    validate_destructive_target,
+)
+from scripts.assessment_repository import PostgresAssessmentRepository
 
 DSN = os.environ.get("JOBQUEST_IT_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
     not DSN,
     reason="set JOBQUEST_IT_DATABASE_URL to a disposable migrated database",
 )
+
+
+@pytest.fixture(autouse=True)
+def _postgres_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The shared offline conftest selects JSON; PostgreSQL integration tests
+    # must explicitly opt into the configured disposable database.
+    assert DSN is not None
+    monkeypatch.setenv("JOBQUEST_PERSISTENCE", "postgres")
+    monkeypatch.setenv("JOBQUEST_DATABASE_URL", DSN)
+
+
+def _assert_isolated(dsn: str, dbname: str) -> None:
+    """Verify the truncation emptied every non-ledger public table."""
+    with psycopg.connect(dsn) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_database()")
+            current = cursor.fetchone()
+            assert current is not None and current[0] == dbname
+            cursor.execute(
+                """
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                  AND tablename <> 'schema_migrations'
+                """
+            )
+            tables = [row[0] for row in cursor.fetchall()]
+            for table in tables:
+                cursor.execute(
+                    sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
+                )
+                count = cursor.fetchone()
+                if count is not None and count[0] != 0:
+                    pytest.fail(
+                        f"isolation validation failed: {table!r} still contains rows"
+                    )
+
+
+@pytest.fixture(autouse=True)
+def _clean_database() -> None:
+    """Isolate each test on a dedicated, explicitly designated throwaway DB.
+
+    Fails closed unless the target is a jobquest_it_destructive_<suffix>
+    database, JOBQUEST_IT_DESTRUCTIVE_TEST_DB explicitly names that same
+    database, the DSN is loopback/jobquest/5432 without a password, and the
+    database contains no prepared reconciliation, scope-revision or work-item
+    rows. Production and the ordinary working disposable database are refused.
+    The migration ledger is intentionally preserved.
+    """
+    assert DSN is not None
+    designated = os.environ.get("JOBQUEST_IT_DESTRUCTIVE_TEST_DB")
+    if not designated:
+        pytest.fail(
+            "JOBQUEST_IT_DESTRUCTIVE_TEST_DB must explicitly name the dedicated "
+            "destructive test database"
+        )
+    try:
+        dbname = validate_destructive_target(DSN, designated)
+        assert_workflow_free(DSN, dbname)
+    except DestructiveDatabaseError as exc:
+        pytest.fail(f"refusing destructive test run: {exc}")
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                  AND tablename <> 'schema_migrations'
+                """
+            )
+            tables = [row[0] for row in cursor.fetchall()]
+            if tables:
+                cursor.execute(
+                    sql.SQL("TRUNCATE {} RESTART IDENTITY CASCADE").format(
+                        sql.SQL(", ").join(sql.Identifier(table) for table in tables)
+                    )
+                )
+        connection.commit()
+    _assert_isolated(DSN, dbname)
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = str((ROOT / "references/manifest.yaml").resolve())
@@ -49,10 +156,16 @@ def _connect() -> psycopg.Connection:
     return psycopg.connect(DSN)
 
 
-def _scalar(conn: psycopg.Connection, sql: str, params: tuple[Any, ...] = ()) -> Any:
+def _scalar(
+    conn: psycopg.Connection,
+    query: LiteralString,
+    params: tuple[Any, ...] = (),
+) -> Any:
     with conn.cursor() as cur:
-        cur.execute(sql, params)
-        return cur.fetchone()[0]
+        cur.execute(query, params)
+        row = cur.fetchone()
+        assert row is not None
+        return row[0]
 
 
 def _pg_raw(index: str) -> dict[str, Any]:
@@ -76,6 +189,7 @@ def _deps(conn: psycopg.Connection, **overrides: Any):
         opportunity_repository=helpers.PostgresOpportunityRepository(conn),
         run_checkpoint_repository=helpers.PostgresRunCheckpointRepository(conn),
         ledger=helpers.PostgresLLMCallLedger(conn),
+        assessment_repository=PostgresAssessmentRepository(conn),
         connection=conn,
         owns_connection=False,
         default_research={"basis": "integration"},
@@ -113,22 +227,23 @@ def test_schema_and_migrations_0008() -> None:
     from scripts.jobquest_db import assert_schema_version
 
     with _connect() as conn:
-        assert assert_schema_version(conn) == "0008"
+        assert assert_schema_version(conn) == "0009"
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT to_regclass('public.llm_calls') IS NOT NULL"
-            )
-            assert cur.fetchone()[0]
+            cur.execute("SELECT to_regclass('public.llm_calls') IS NOT NULL")
+            row = cur.fetchone()
+            assert row is not None and row[0]
             cur.execute(
                 "SELECT count(*) FROM pg_indexes "
                 "WHERE schemaname='public' "
                 "AND indexname='llm_calls_logical_attempt_unique'"
             )
-            assert cur.fetchone()[0] == 1
+            row = cur.fetchone()
+            assert row is not None and row[0] == 1
             cur.execute(
                 "SELECT to_regclass('public.run_completion_ledgers') IS NOT NULL"
             )
-            assert cur.fetchone()[0]
+            row = cur.fetchone()
+            assert row is not None and row[0]
 
 
 def test_durable_commit_and_reopen() -> None:

@@ -1,0 +1,689 @@
+{
+  "version": 1,
+  "request_id": "assessment-submit-pending-l2-20261225",
+  "ok": true,
+  "result": {
+    "ok": true,
+    "run_id": "jq-live-20261225-jooble-p3-001",
+    "status": "ReadyToFinalize",
+    "pipeline_status": "ReadyToFinalize",
+    "stages": {
+      "discovery": "completed",
+      "identity": "completed",
+      "l1": "completed",
+      "l2": "completed",
+      "preliminary": "completed",
+      "research_verification": "completed",
+      "final": "pending",
+      "ranking": "completed",
+      "reporting": "pending",
+      "assessment_finalization": "pending"
+    },
+    "coverage": {
+      "raw_listings": 20,
+      "valid_raw_listings": 20,
+      "invalid_raw_listings": [],
+      "confirmed_opportunities": 20,
+      "scope_opportunity_ids": [
+        "opp_0bfe8a72ae7d4fb2ba98",
+        "opp_1837ab4bfc044ba9bf8f",
+        "opp_1eab9e1fabf44aed916a",
+        "opp_2fa01000cf214885a608",
+        "opp_3ab78c14cf394c8a96a5",
+        "opp_3e27e156216b4bb7a8d8",
+        "opp_4b3196b2961b43adb50f",
+        "opp_50fb88bb3cc24a9f8461",
+        "opp_62ba794a095944bb9648",
+        "opp_70fc63519c4c42d6b630",
+        "opp_7a26483b6c97456cbee1",
+        "opp_a76588c4bd3c42d290e7",
+        "opp_ab00af3aba09415080a8",
+        "opp_c71a739a22e3454fabbf",
+        "opp_d90ba1c40060471c82a5",
+        "opp_dab1eaf9957b47f8a069",
+        "opp_f0b778a7550849a1bc50",
+        "opp_fd52952aecd94432b6e8",
+        "opp_b4ec39725161495a88e9",
+        "opp_e37ebbcebaf04c18aa58"
+      ],
+      "scoped_unique_opportunity_ids": [
+        "opp_0bfe8a72ae7d4fb2ba98",
+        "opp_1837ab4bfc044ba9bf8f",
+        "opp_1eab9e1fabf44aed916a",
+        "opp_2fa01000cf214885a608",
+        "opp_3ab78c14cf394c8a96a5",
+        "opp_3e27e156216b4bb7a8d8",
+        "opp_4b3196b2961b43adb50f",
+        "opp_50fb88bb3cc24a9f8461",
+        "opp_62ba794a095944bb9648",
+        "opp_70fc63519c4c42d6b630",
+        "opp_7a26483b6c97456cbee1",
+        "opp_a76588c4bd3c42d290e7",
+        "opp_ab00af3aba09415080a8",
+        "opp_b4ec39725161495a88e9",
+        "opp_c71a739a22e3454fabbf",
+        "opp_d90ba1c40060471c82a5",
+        "opp_dab1eaf9957b47f8a069",
+        "opp_e37ebbcebaf04c18aa58",
+        "opp_f0b778a7550849a1bc50",
+        "opp_fd52952aecd94432b6e8"
+      ],
+      "raw_listing_provenance": [
+        {
+          "raw_listing_id": "raw_47c7f627205044f49eab",
+          "opportunity_id": "opp_e37ebbcebaf04c18aa58",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "22899963423672491",
+          "canonical_url": "https://in.jooble.org/jdp/22899963423672491",
+          "candidate_opportunity_ids": [
+            "opp_e37ebbcebaf04c18aa58"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_a7e1435ce84447848041",
+          "opportunity_id": "opp_ab00af3aba09415080a8",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-8100164111255621575",
+          "canonical_url": "https://in.jooble.org/jdp/-8100164111255621575",
+          "candidate_opportunity_ids": [
+            "opp_ab00af3aba09415080a8"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_3cc02bdbde364fc0a357",
+          "opportunity_id": "opp_1837ab4bfc044ba9bf8f",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-2608186997247927965",
+          "canonical_url": "https://in.jooble.org/jdp/-2608186997247927965",
+          "candidate_opportunity_ids": [
+            "opp_1837ab4bfc044ba9bf8f"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_8ac3487e62ab49e8b289",
+          "opportunity_id": "opp_3ab78c14cf394c8a96a5",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "8339435344201825900",
+          "canonical_url": "https://in.jooble.org/jdp/8339435344201825900",
+          "candidate_opportunity_ids": [
+            "opp_3ab78c14cf394c8a96a5"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_1724f2ddd8c4482399bf",
+          "opportunity_id": "opp_0bfe8a72ae7d4fb2ba98",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-7055844954171599417",
+          "canonical_url": "https://in.jooble.org/jdp/-7055844954171599417",
+          "candidate_opportunity_ids": [
+            "opp_0bfe8a72ae7d4fb2ba98"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_bd51e158d97a4822ab91",
+          "opportunity_id": "opp_dab1eaf9957b47f8a069",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-8449303912487826703",
+          "canonical_url": "https://in.jooble.org/jdp/-8449303912487826703",
+          "candidate_opportunity_ids": [
+            "opp_dab1eaf9957b47f8a069"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_ace13dc42c26453b84a1",
+          "opportunity_id": "opp_70fc63519c4c42d6b630",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "5047581688434613952",
+          "canonical_url": "https://in.jooble.org/jdp/5047581688434613952",
+          "candidate_opportunity_ids": [
+            "opp_70fc63519c4c42d6b630"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_c6408fe1da6445ec8453",
+          "opportunity_id": "opp_b4ec39725161495a88e9",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "7925230964217480686",
+          "canonical_url": "https://in.jooble.org/jdp/7925230964217480686",
+          "candidate_opportunity_ids": [
+            "opp_b4ec39725161495a88e9"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_b05d8cb5778547d7a3e7",
+          "opportunity_id": "opp_50fb88bb3cc24a9f8461",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "7532648871813054380",
+          "canonical_url": "https://in.jooble.org/jdp/7532648871813054380",
+          "candidate_opportunity_ids": [
+            "opp_50fb88bb3cc24a9f8461"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_c237843b794446bfbd85",
+          "opportunity_id": "opp_f0b778a7550849a1bc50",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "2026444573373119988",
+          "canonical_url": "https://in.jooble.org/jdp/2026444573373119988",
+          "candidate_opportunity_ids": [
+            "opp_f0b778a7550849a1bc50"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_932bcfcd583a4da3a471",
+          "opportunity_id": "opp_4b3196b2961b43adb50f",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-4640162112870390065",
+          "canonical_url": "https://in.jooble.org/jdp/-4640162112870390065",
+          "candidate_opportunity_ids": [
+            "opp_4b3196b2961b43adb50f"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_b160c5e78e0448dc8084",
+          "opportunity_id": "opp_62ba794a095944bb9648",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "5367342754560703447",
+          "canonical_url": "https://in.jooble.org/jdp/5367342754560703447",
+          "candidate_opportunity_ids": [
+            "opp_62ba794a095944bb9648"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_aec070fd62b94d93a87d",
+          "opportunity_id": "opp_2fa01000cf214885a608",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "4201802891629413741",
+          "canonical_url": "https://in.jooble.org/jdp/4201802891629413741",
+          "candidate_opportunity_ids": [
+            "opp_2fa01000cf214885a608"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_5e92067170404040943a",
+          "opportunity_id": "opp_fd52952aecd94432b6e8",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "108525936149593193",
+          "canonical_url": "https://in.jooble.org/jdp/108525936149593193",
+          "candidate_opportunity_ids": [
+            "opp_fd52952aecd94432b6e8"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_3c77ab39827d4a318c1d",
+          "opportunity_id": "opp_3e27e156216b4bb7a8d8",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "701056639834460939",
+          "canonical_url": "https://in.jooble.org/jdp/701056639834460939",
+          "candidate_opportunity_ids": [
+            "opp_3e27e156216b4bb7a8d8"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_97542907b8ba4284a420",
+          "opportunity_id": "opp_a76588c4bd3c42d290e7",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "3815305835947002438",
+          "canonical_url": "https://in.jooble.org/jdp/3815305835947002438",
+          "candidate_opportunity_ids": [
+            "opp_a76588c4bd3c42d290e7"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_66b3711686c44be6a3fc",
+          "opportunity_id": "opp_d90ba1c40060471c82a5",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "5964462816931631838",
+          "canonical_url": "https://in.jooble.org/jdp/5964462816931631838",
+          "candidate_opportunity_ids": [
+            "opp_d90ba1c40060471c82a5"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_e30d95d2bd7c45b6a7a0",
+          "opportunity_id": "opp_c71a739a22e3454fabbf",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "5861354116274291009",
+          "canonical_url": "https://in.jooble.org/jdp/5861354116274291009",
+          "candidate_opportunity_ids": [
+            "opp_c71a739a22e3454fabbf"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_dc45b1d304ff46278dce",
+          "opportunity_id": "opp_1eab9e1fabf44aed916a",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-1777476340317847200",
+          "canonical_url": "https://in.jooble.org/jdp/-1777476340317847200",
+          "candidate_opportunity_ids": [
+            "opp_1eab9e1fabf44aed916a"
+          ]
+        },
+        {
+          "raw_listing_id": "raw_42d2c931aefb4c5f9b15",
+          "opportunity_id": "opp_7a26483b6c97456cbee1",
+          "identity_status": "linked",
+          "source_id": "jooble",
+          "source_posting_id": "-8221911776947936194",
+          "canonical_url": "https://in.jooble.org/jdp/-8221911776947936194",
+          "candidate_opportunity_ids": [
+            "opp_7a26483b6c97456cbee1"
+          ]
+        }
+      ],
+      "raw_listing_ids": [
+        "raw_47c7f627205044f49eab",
+        "raw_a7e1435ce84447848041",
+        "raw_3cc02bdbde364fc0a357",
+        "raw_8ac3487e62ab49e8b289",
+        "raw_1724f2ddd8c4482399bf",
+        "raw_bd51e158d97a4822ab91",
+        "raw_ace13dc42c26453b84a1",
+        "raw_c6408fe1da6445ec8453",
+        "raw_b05d8cb5778547d7a3e7",
+        "raw_c237843b794446bfbd85",
+        "raw_932bcfcd583a4da3a471",
+        "raw_b160c5e78e0448dc8084",
+        "raw_aec070fd62b94d93a87d",
+        "raw_5e92067170404040943a",
+        "raw_3c77ab39827d4a318c1d",
+        "raw_97542907b8ba4284a420",
+        "raw_66b3711686c44be6a3fc",
+        "raw_e30d95d2bd7c45b6a7a0",
+        "raw_dc45b1d304ff46278dce",
+        "raw_42d2c931aefb4c5f9b15"
+      ],
+      "unresolved_identity_count": 0,
+      "duplicate_raw_listing_count": 0,
+      "missing_l1": [],
+      "missing_l2_for_passed": [],
+      "missing_decisions": [],
+      "l1_not_evaluated_count": 0,
+      "l1_review_required_count": 0,
+      "l2_pending_count": 0,
+      "retain_missing_final_evaluation": [],
+      "preliminary_missing_evaluation": [],
+      "mandatory_work_pending": false,
+      "mandatory_work_failed": false,
+      "material_unresolved_identity": false,
+      "ambiguous_raw_listings": [],
+      "unidentified_raw_listings": []
+    },
+    "scope": {
+      "scope_id": "jq-live-20261225-jooble-p3-001:94a22180b9a88733:b6709fbe",
+      "raw_record_count": 20,
+      "raw_listing_ids": [
+        "raw_47c7f627205044f49eab",
+        "raw_a7e1435ce84447848041",
+        "raw_3cc02bdbde364fc0a357",
+        "raw_8ac3487e62ab49e8b289",
+        "raw_1724f2ddd8c4482399bf",
+        "raw_bd51e158d97a4822ab91",
+        "raw_ace13dc42c26453b84a1",
+        "raw_c6408fe1da6445ec8453",
+        "raw_b05d8cb5778547d7a3e7",
+        "raw_c237843b794446bfbd85",
+        "raw_932bcfcd583a4da3a471",
+        "raw_b160c5e78e0448dc8084",
+        "raw_aec070fd62b94d93a87d",
+        "raw_5e92067170404040943a",
+        "raw_3c77ab39827d4a318c1d",
+        "raw_97542907b8ba4284a420",
+        "raw_66b3711686c44be6a3fc",
+        "raw_e30d95d2bd7c45b6a7a0",
+        "raw_dc45b1d304ff46278dce",
+        "raw_42d2c931aefb4c5f9b15"
+      ],
+      "unique_opportunity_count": 20,
+      "opportunity_ids": [
+        "opp_0bfe8a72ae7d4fb2ba98",
+        "opp_1837ab4bfc044ba9bf8f",
+        "opp_1eab9e1fabf44aed916a",
+        "opp_2fa01000cf214885a608",
+        "opp_3ab78c14cf394c8a96a5",
+        "opp_3e27e156216b4bb7a8d8",
+        "opp_4b3196b2961b43adb50f",
+        "opp_50fb88bb3cc24a9f8461",
+        "opp_62ba794a095944bb9648",
+        "opp_70fc63519c4c42d6b630",
+        "opp_7a26483b6c97456cbee1",
+        "opp_a76588c4bd3c42d290e7",
+        "opp_ab00af3aba09415080a8",
+        "opp_c71a739a22e3454fabbf",
+        "opp_d90ba1c40060471c82a5",
+        "opp_dab1eaf9957b47f8a069",
+        "opp_f0b778a7550849a1bc50",
+        "opp_fd52952aecd94432b6e8",
+        "opp_b4ec39725161495a88e9",
+        "opp_e37ebbcebaf04c18aa58"
+      ],
+      "unresolved_identity_count": 0,
+      "duplicate_raw_listing_count": 0,
+      "raw_batch_fingerprint": "94a22180b9a88733afa665d500457c48c534272c4010b791cbdaf6502e268a0f"
+    },
+    "counts": {
+      "total_work_items": 20,
+      "remaining_work_items": 0,
+      "assessed_work_items": 20,
+      "resolved_work_items": 0,
+      "pending_work_items": 0,
+      "retryable_work_items": 0,
+      "failed_work_items": 0,
+      "blocked_work_items": 0,
+      "unresolved_identity_work_items": 0,
+      "terminal_assessments": 20,
+      "remaining_assessments": 0,
+      "declared_unique_count": 20,
+      "preserved_assessments": 18,
+      "newly_assessed": 2,
+      "invalid_raw_listing_count": 0
+    },
+    "work_items": [],
+    "all_work_items": [
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_0bfe8a72ae7d4fb2ba98",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.308172+05:30",
+        "raw_listing_ids": [
+          "raw_1724f2ddd8c4482399bf"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_1837ab4bfc044ba9bf8f",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.313813+05:30",
+        "raw_listing_ids": [
+          "raw_3cc02bdbde364fc0a357"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_1eab9e1fabf44aed916a",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.318240+05:30",
+        "raw_listing_ids": [
+          "raw_dc45b1d304ff46278dce"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_2fa01000cf214885a608",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.322646+05:30",
+        "raw_listing_ids": [
+          "raw_aec070fd62b94d93a87d"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_3ab78c14cf394c8a96a5",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.327105+05:30",
+        "raw_listing_ids": [
+          "raw_8ac3487e62ab49e8b289"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_3e27e156216b4bb7a8d8",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.331691+05:30",
+        "raw_listing_ids": [
+          "raw_3c77ab39827d4a318c1d"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_4b3196b2961b43adb50f",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.336667+05:30",
+        "raw_listing_ids": [
+          "raw_932bcfcd583a4da3a471"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_50fb88bb3cc24a9f8461",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.341070+05:30",
+        "raw_listing_ids": [
+          "raw_b05d8cb5778547d7a3e7"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_62ba794a095944bb9648",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.345674+05:30",
+        "raw_listing_ids": [
+          "raw_b160c5e78e0448dc8084"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_70fc63519c4c42d6b630",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.350236+05:30",
+        "raw_listing_ids": [
+          "raw_ace13dc42c26453b84a1"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_7a26483b6c97456cbee1",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.354733+05:30",
+        "raw_listing_ids": [
+          "raw_42d2c931aefb4c5f9b15"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_a76588c4bd3c42d290e7",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.359174+05:30",
+        "raw_listing_ids": [
+          "raw_97542907b8ba4284a420"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_ab00af3aba09415080a8",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.363129+05:30",
+        "raw_listing_ids": [
+          "raw_a7e1435ce84447848041"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_b4ec39725161495a88e9",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.381101+05:30",
+        "raw_listing_ids": [
+          "raw_c6408fe1da6445ec8453"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_c71a739a22e3454fabbf",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.366114+05:30",
+        "raw_listing_ids": [
+          "raw_e30d95d2bd7c45b6a7a0"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_d90ba1c40060471c82a5",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.369026+05:30",
+        "raw_listing_ids": [
+          "raw_66b3711686c44be6a3fc"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_dab1eaf9957b47f8a069",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.372109+05:30",
+        "raw_listing_ids": [
+          "raw_bd51e158d97a4822ab91"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_e37ebbcebaf04c18aa58",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.388673+05:30",
+        "raw_listing_ids": [
+          "raw_47c7f627205044f49eab"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_f0b778a7550849a1bc50",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.375128+05:30",
+        "raw_listing_ids": [
+          "raw_c237843b794446bfbd85"
+        ]
+      },
+      {
+        "run_id": "jq-live-20261225-jooble-p3-001",
+        "opportunity_id": "opp_fd52952aecd94432b6e8",
+        "stage": "L2",
+        "status": "ASSESSED",
+        "attempt_count": 1,
+        "last_error": "",
+        "blocked_reason": "",
+        "updated_at": "2026-12-25T15:36:40.277524+05:30",
+        "completed_at": "2026-12-25T15:36:40.377985+05:30",
+        "raw_listing_ids": [
+          "raw_5e92067170404040943a"
+        ]
+      }
+    ],
+    "required_submission_ids": [],
+    "reconciliation_status": "IN_PROGRESS",
+    "next_action": "finalize_or_report",
+    "checklist_failures": [],
+    "errors": []
+  }
+}

@@ -98,6 +98,7 @@ JOBS: list[dict[str, Any]] = [
         "job_title": "Data Engineer",
         "company": "Acme",
         "source_type": "job_description",
+        "opportunity_id": "opp_test_0001",
         "requirements": [
             "Python",
             "SQL",
@@ -111,7 +112,103 @@ JOBS: list[dict[str, Any]] = [
         "job_title": "Data Engineer",
         "company": "Market",
         "source_type": "market_requirements",
+        "opportunity_id": "opp_test_0002",
         "requirements": ["Python", "SQL", "data modeling", "orchestration"],
+    },
+]
+
+FOUR_JOBS: list[dict[str, Any]] = [
+    {
+        **JOBS[0],
+        "opportunity_id": "opp_test_0001",
+        "employer_intelligence": {
+            "available": True,
+            "primary": True,
+            "links": [
+                {
+                    "employer_evidence": {
+                        "source_urls": [
+                            "https://example.com/jobs/0001",
+                            "https://example.com/companies/acme",
+                        ],
+                        "attribution": "External employer research; candidate-independent.",
+                        "uncertainty": "Name-level employer match only.",
+                        "limitations": [
+                            "No salary, location, or mandatory/preferred criteria verified.",
+                            "No source-level access timestamp supplied.",
+                        ],
+                        "research_status": "name_level_only",
+                        "opportunity_ids": ["opp_test_0001"],
+                    }
+                }
+            ],
+        },
+    },
+    {
+        **JOBS[1],
+        "opportunity_id": "opp_test_0002",
+        "employer_intelligence": {
+            "available": True,
+            "primary": False,
+            "links": [
+                {
+                    "employer_evidence": {
+                        "source_urls": ["https://example.com/market/0002"],
+                        "attribution": "External market research; candidate-independent.",
+                        "uncertainty": "Market-level aggregate only.",
+                        "limitations": ["No company-specific claims made."],
+                        "research_status": "market_aggregate",
+                        "opportunity_ids": ["opp_test_0002"],
+                    }
+                }
+            ],
+        },
+    },
+    {
+        "job_title": "Analytics Engineer",
+        "company": "Northwind",
+        "source_type": "job_description",
+        "opportunity_id": "opp_test_0003",
+        "requirements": ["dbt", "SQL", "data modeling", "Python"],
+        "employer_intelligence": {
+            "available": True,
+            "primary": True,
+            "links": [
+                {
+                    "employer_evidence": {
+                        "source_urls": ["https://example.com/jobs/0003"],
+                        "attribution": "External employer research; candidate-independent.",
+                        "uncertainty": "Name-level employer match only.",
+                        "limitations": ["No salary or location verified."],
+                        "research_status": "name_level_only",
+                        "opportunity_ids": ["opp_test_0003"],
+                    }
+                }
+            ],
+        },
+    },
+    {
+        "job_title": "Analytics Engineer",
+        "company": "Contoso",
+        "source_type": "market_requirements",
+        "opportunity_id": "opp_test_0004",
+        "requirements": ["dbt", "SQL", "data modeling", "Airflow"],
+        "employer_intelligence": {
+            "available": True,
+            "primary": False,
+            "links": [
+                {
+                    "employer_evidence": {
+                        "source_urls": ["https://example.com/market/0004"],
+                        "attribution": "External market research; candidate-independent.",
+                        "uncertainty": "Market-level aggregate only.",
+                        "limitations": ["No company-specific claims made."],
+                        "research_status": "market_aggregate",
+                        "opportunity_ids": ["opp_test_0004"],
+                    }
+                }
+            ],
+        },
     },
 ]
 
@@ -448,6 +545,112 @@ def test_all_four_categories_and_validation_rules() -> None:
     assert all(item.evidence_ids for item in result.recommendations)
 
 
+def test_unverified_missing_evidence_may_omit_target_roles() -> None:
+    evidence = core.build_evidence(CANDIDATE, RESUME, JOBS)
+    airflow_job = _eid(evidence, source_type="JOB_DESCRIPTION", contains="Airflow")
+    presented_resume = _eid(evidence, source_type="RESUME", contains="Presented findings")
+    transferable_profile = _eid(
+        evidence,
+        source_type="CANDIDATE_PROFILE",
+        contains="Stakeholder communication",
+    )
+
+    def unverified(rec_id: str, claim_id: str) -> dict[str, Any]:
+        return _recommendation(
+            recommendation_id=rec_id,
+            category="UNVERIFIED_MISSING_EVIDENCE",
+            priority="MEDIUM",
+            evidence_ids=[airflow_job],
+            issue_or_opportunity="MISSING_EVIDENCE",
+            claims=[_claim(claim_id, "Requires: Airflow", [airflow_job])],
+            suggested_wording="",
+            target_roles_or_specialisations=[],
+            rationale="CANDIDATE_CONFIRMATION_REQUIRED",
+            uncertainty="No candidate evidence was provided for Airflow.",
+            candidate_confirmation_question="Do you have any experience with Airflow?",
+            established_vs_inference="INFERRED",
+            candidate_confirmation_required=True,
+        )
+
+    result = _run(
+        _payload(
+            unverified("ri-001", "c-001"),
+            unverified("ri-002", "c-002"),
+            _recommendation(
+                recommendation_id="ri-003",
+                category="TRANSFERABLE_STRENGTHS",
+                priority="MEDIUM",
+                evidence_ids=[presented_resume, transferable_profile],
+                issue_or_opportunity="TRANSFERABLE_STRENGTH",
+                claims=[
+                    _claim("c-003", "Presented findings to stakeholders", [presented_resume]),
+                    _claim("c-004", "Stakeholder communication", [transferable_profile]),
+                ],
+                suggested_wording="Presented findings to stakeholders",
+                target_roles_or_specialisations=["Data Engineer"],
+                rationale="EVIDENCE_DOCUMENTED",
+            ),
+        )
+    )
+
+    assert result.recommendations[0].target_roles_or_specialisations == []
+    assert result.recommendations[1].target_roles_or_specialisations == []
+    assert result.recommendations[2].target_roles_or_specialisations == ["Data Engineer"]
+
+
+def test_non_unverified_recommendation_requires_target_roles() -> None:
+    evidence = core.build_evidence(CANDIDATE, RESUME, JOBS)
+    presented_resume = _eid(evidence, source_type="RESUME", contains="Presented findings")
+    transferable_profile = _eid(
+        evidence,
+        source_type="CANDIDATE_PROFILE",
+        contains="Stakeholder communication",
+    )
+    recommendation = _recommendation(
+        recommendation_id="ri-001",
+        category="TRANSFERABLE_STRENGTHS",
+        evidence_ids=[presented_resume, transferable_profile],
+        issue_or_opportunity="TRANSFERABLE_STRENGTH",
+        claims=[
+            _claim("c-001", "Presented findings to stakeholders", [presented_resume]),
+            _claim("c-002", "Stakeholder communication", [transferable_profile]),
+        ],
+        suggested_wording="Presented findings to stakeholders",
+        target_roles_or_specialisations=[],
+        rationale="EVIDENCE_DOCUMENTED",
+    )
+
+    with pytest.raises(
+        core.AnalysisValidationError,
+        match="target_roles_or_specialisations must not be empty",
+    ):
+        _run(_payload(recommendation))
+
+
+def test_unverified_missing_evidence_still_rejects_invalid_targets() -> None:
+    evidence = core.build_evidence(CANDIDATE, RESUME, JOBS)
+    airflow_job = _eid(evidence, source_type="JOB_DESCRIPTION", contains="Airflow")
+    recommendation = _recommendation(
+        recommendation_id="ri-002",
+        category="UNVERIFIED_MISSING_EVIDENCE",
+        evidence_ids=[airflow_job],
+        issue_or_opportunity="MISSING_EVIDENCE",
+        claims=[_claim("c-003", "Requires: Airflow", [airflow_job])],
+        suggested_wording="",
+        target_roles_or_specialisations=["Unrelated Field"],
+        rationale="CANDIDATE_CONFIRMATION_REQUIRED",
+        candidate_confirmation_question="Do you have any experience with Airflow?",
+        established_vs_inference="INFERRED",
+        candidate_confirmation_required=True,
+    )
+
+    with pytest.raises(
+        core.AnalysisValidationError,
+        match="targets unrelated field",
+    ):
+        _run(_payload(recommendation))
+
+
 def test_missing_evidence_is_not_classified_as_a_development_gap() -> None:
     evidence = core.build_evidence(CANDIDATE, RESUME, JOBS)
     airflow_job = _eid(evidence, source_type="JOB_DESCRIPTION", contains="Airflow")
@@ -531,7 +734,7 @@ def test_unknown_evidence_reference_is_rejected() -> None:
 
 
 def test_invalid_category_schema_and_unknown_keys_are_rejected() -> None:
-    with pytest.raises(core.AnalysisValidationError, match="invalid category"):
+    with pytest.raises(core.AnalysisValidationError, match="category must be one of"):
         _run(
             _payload(
                 _recommendation(
@@ -1170,7 +1373,7 @@ def test_ats_structure_uses_observed_heading_only() -> None:
         resume_evidence_ids=[heading.evidence_id],
         claims=[_claim("ats-c1", "Professional Experience", [heading.evidence_id])],
         section="Professional Experience",
-        candidate_support="NOT_APPLICABLE",
+        candidate_support="PARTIAL_CONTEXT_LIMIT",
         established_vs_inference="ESTABLISHED",
     )
     result = _run(_payload(ats=_ats(finding)))
@@ -1182,7 +1385,119 @@ def test_ats_structure_uses_observed_heading_only() -> None:
     )
     assert structure.finding_type == "CONSISTENT"
     assert structure.section == "Professional Experience"
-    assert structure.candidate_support == "NOT_APPLICABLE"
+    assert structure.candidate_support == "PARTIAL_CONTEXT_LIMIT"
+
+
+def test_docx_structure_partial_and_formatting_partial_with_document_inspection() -> None:
+    document_structure = {
+        "header_footer_text": "",
+        "heading_count": 2,
+        "image_count": 0,
+        "input_format": "DOCX",
+        "page_count": None,
+        "page_size": "8.27x11.69 inches",
+        "paragraph_count": 6,
+        "section_count": 1,
+        "table_count": 0,
+        "warnings": [],
+    }
+    evidence = core.build_evidence(CANDIDATE, RESUME, JOBS)
+    heading = next(
+        record
+        for record in evidence
+        if record.source_type == "RESUME"
+        and record.is_heading
+        and record.claim_or_capability == "Professional Experience"
+    )
+    employment = _eid(
+        evidence,
+        source_type="RESUME",
+        contains="Built weekly reports in SQL and Excel",
+    )
+    requirement = _eid(evidence, source_type="JOB_DESCRIPTION", contains="SQL")
+    structure = _finding(
+        "ats-struct-003",
+        "STRUCTURE",
+        "CONSISTENT",
+        resume_evidence_ids=[heading.evidence_id],
+        claims=[_claim("ats-c1", "Professional Experience", [heading.evidence_id])],
+        section="Professional Experience",
+        candidate_support="PARTIAL_CONTEXT_LIMIT",
+        established_vs_inference="ESTABLISHED",
+    )
+    formatting = _finding(
+        "ats-fmt-004",
+        "FORMATTING_PARSING",
+        "PARTIAL",
+        candidate_support="NOT_APPLICABLE",
+        uncertainty=(
+            "Document inspection only; no ATS parser was run. Supplied structure "
+            "metadata permitted partial formatting/parsing inspection; no visual "
+            "layout or ATS parser verification was performed."
+        ),
+    )
+    keyword = _finding(
+        "ats-kw-006",
+        "KEYWORD_TERMINOLOGY",
+        "ALIGNED",
+        requirement_evidence_ids=[requirement],
+        resume_evidence_ids=[employment],
+        claims=[_claim("ats-c2", "Built weekly reports in SQL and Excel", [employment])],
+        term_or_phrase="SQL",
+        candidate_support="SUPPORTED_DIRECT_EMPLOYMENT",
+        established_vs_inference="ESTABLISHED",
+    )
+    responsibilities = _finding(
+        "ats-resp-006",
+        "RESPONSIBILITIES_ACHIEVEMENTS",
+        "CLEAR",
+        resume_evidence_ids=[employment],
+        claims=[_claim("ats-c3", "Built weekly reports in SQL and Excel", [employment])],
+        candidate_support="SUPPORTED_DIRECT_EMPLOYMENT",
+        established_vs_inference="ESTABLISHED",
+    )
+    ats = _ats(
+        structure,
+        formatting,
+        keyword,
+        responsibilities,
+        requirement_evidence_ids=[requirement],
+    )
+    ats["input_format"] = "DOCX"
+    ats["document_inspection"] = {
+        "input_format": "DOCX",
+        "inspected": True,
+        "parser_tested": False,
+        "structure_metadata": document_structure,
+        "limitations": "Document inspection only; no ATS parser was run.",
+    }
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=JOBS,
+        input_format="DOCX",
+        document_structure=document_structure,
+    )
+    result = core.submit_resume_result(
+        request,
+        {"content": json.dumps(_payload(ats=ats))},
+    )
+    assert result.ats_assessment is not None
+    structure_result = next(
+        finding
+        for finding in result.ats_assessment.findings
+        if finding.dimension == "STRUCTURE"
+    )
+    formatting_result = next(
+        finding
+        for finding in result.ats_assessment.findings
+        if finding.dimension == "FORMATTING_PARSING"
+    )
+    assert structure_result.candidate_support == "PARTIAL_CONTEXT_LIMIT"
+    assert formatting_result.finding_type == "PARTIAL"
+    assert formatting_result.candidate_support == "NOT_APPLICABLE"
+    assert result.ats_assessment.document_inspection is not None
+    assert result.ats_assessment.document_inspection["structure_metadata"] == document_structure
 
 
 def test_ats_structure_rejects_unobserved_section() -> None:
@@ -1480,7 +1795,7 @@ def test_ats_is_cross_cutting_and_links_to_existing_recommendation() -> None:
             resume_evidence_ids=[heading.evidence_id],
             claims=[_claim("ats-c3", "Professional Experience", [heading.evidence_id])],
             section="Professional Experience",
-            candidate_support="NOT_APPLICABLE",
+            candidate_support="PARTIAL_CONTEXT_LIMIT",
             established_vs_inference="ESTABLISHED",
         ),
         _finding(
@@ -1678,3 +1993,164 @@ def test_submit_rejects_incompletion_or_request_mismatch() -> None:
                 )
             },
         )
+
+
+def test_build_prompt_contract_defines_ats_level_document_inspection_and_json_only() -> None:
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=JOBS,
+        input_format="DOCX",
+        document_structure={
+            "input_format": "DOCX",
+            "paragraph_count": 6,
+            "heading_count": 2,
+        },
+        level=core.LEVEL,
+    )
+    prompt = request["prompt"]
+    assert "exactly three top-level keys and no others" in prompt
+    assert "Do not add extra closing braces" in prompt
+    assert "document_inspection: optional object, ONLY for DOCX/PDF" in prompt
+    assert "Do not put document_inspection" in prompt
+    assert "Document structure inspection (input format: DOCX)" in prompt
+    assert json.dumps(request["document_structure"], indent=2, sort_keys=True) in prompt
+    assert "{document_prompt}" not in prompt
+    assert "Each ATS finding MUST contain only these allowed keys" in prompt
+    assert "Each recommendation MUST contain these required keys" in prompt
+    assert "Each evidence record's `experience_context` is one of EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, EDUCATION, TRAINING, TRANSFERABLE, or UNKNOWN" in prompt
+    assert "Every cited candidate evidence record must have experience_context EMPLOYMENT, ENTREPRENEURSHIP, PROJECT, or TRANSFERABLE" in prompt
+    assert "Keep ENTREPRENEURSHIP distinct from professional employment" in prompt
+    assert "Every recommendation with established_vs_inference INFERRED or MIXED MUST set candidate_confirmation_required to true" in prompt
+    assert "If the only candidate evidence is TRAINING, EDUCATION, or UNKNOWN" in prompt
+    assert "Do not emit an INFERRED/MIXED recommendation with candidate_confirmation_required false" in prompt
+    assert "No TRANSFERABLE_STRENGTHS recommendation cites TRAINING" in prompt
+    assert "No INFERRED or MIXED recommendation has candidate_confirmation_required false" in prompt
+    assert "document_inspection, when present, is an object directly under ats" in prompt
+    ats_start = prompt.index(
+        "The `ats` object is a separate cross-cutting assessment"
+    )
+    finding_start = prompt.index(
+        "Each ATS finding MUST contain only these allowed keys"
+    )
+    assert "document_inspection" in prompt[ats_start:finding_start]
+    finding_block = prompt[
+        finding_start : prompt.index("Allowed finding_type values:")
+    ]
+    assert "document_inspection" not in finding_block
+
+
+def test_build_prompt_includes_employer_intelligence_as_external_context() -> None:
+    opportunity = dict(JOBS[0])
+    opportunity["employer_intelligence"] = {
+        "available": True,
+        "links": [
+            {
+                "is_primary": True,
+                "name": "Acme",
+                "role": "Data Engineer",
+                "role_match": "Name-level match only",
+                "research_status": "completed",
+                "source_urls": ["https://example.com/company"],
+                "accessed_at": None,
+                "uncertainty": "Name-level match only; no requisition verified.",
+                "limitations": ["No requisition verified."],
+                "employer_evidence": {
+                    "attribution": "Unknown",
+                    "job_titles": ["Data Engineer"],
+                    "source_urls": ["https://example.com/company"],
+                    "research_status": "completed",
+                    "updated_at": "2026-12-24T00:00:00Z",
+                    "uncertainty": "Name-level match only.",
+                    "limitations": ["No requisition verified."],
+                    "research_metadata": {
+                        "research_started_at": "2026-12-24T00:00:00Z",
+                        "research_completed_at": "2026-12-24T00:01:00Z",
+                        "accessed_at": None,
+                    },
+                },
+            }
+        ],
+    }
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=[opportunity],
+        target_roles=["Data Engineer"],
+        input_format="PLAIN_TEXT",
+    )
+    prompt = request["prompt"]
+    assert "External Employer Intelligence Context" in prompt
+    assert "https://example.com/company" in prompt
+    assert "attribution: Unknown" in prompt
+    assert "No requisition verified." in prompt
+    assert "not candidate evidence and not a job requirement" in prompt
+    assert "Source access timestamps: not supplied" in prompt
+
+
+def test_build_resume_request_and_result_preserve_opportunity_ids() -> None:
+    scoped_jobs = [
+        {**JOBS[0], "opportunity_id": "opp-test-001"},
+        {**JOBS[1], "opportunity_id": "opp-test-002"},
+    ]
+    request = core.build_resume_request(
+        candidate=CANDIDATE,
+        resume_text=RESUME,
+        opportunities=scoped_jobs,
+    )
+    assert request["opportunity_ids"] == ["opp-test-001", "opp-test-002"]
+    job_evidence = [
+        item
+        for item in request["evidence"]
+        if item["source_type"] in {"JOB_DESCRIPTION", "MARKET_REQUIREMENT"}
+    ]
+    assert any("opportunity_id=opp-test-001" in item["source_location"] for item in job_evidence)
+    assert any("opportunity_id=opp-test-002" in item["source_location"] for item in job_evidence)
+    result = core.submit_resume_result(request, {"content": json.dumps(_payload())})
+    assert result.to_dict()["opportunity_ids"] == request["opportunity_ids"]
+
+
+def test_completion_with_trailing_extra_brace_is_rejected() -> None:
+    content = json.dumps(_payload()) + "}"
+    with pytest.raises(core.AnalysisValidationError, match="Extra data"):
+        core._parse_completion({"content": content})
+
+
+
+def test_finding_level_document_inspection_is_rejected() -> None:
+    payload = _payload()
+    payload["ats"]["findings"][0]["document_inspection"] = {
+        "input_format": "PLAIN_TEXT",
+        "inspected": True,
+        "parser_tested": False,
+    }
+    with pytest.raises(core.AnalysisValidationError, match="unknown keys"):
+        core._parse_ats(payload["ats"])
+
+
+def test_ats_document_inspection_accepts_canonical_shape_and_rejects_flattened_keys() -> None:
+    ats = _payload()["ats"]
+    ats["input_format"] = "DOCX"
+    for finding in ats["findings"]:
+        if finding["dimension"] == "FORMATTING_PARSING":
+            finding["finding_type"] = "PARTIAL"
+    ats["document_inspection"] = {
+        "input_format": "DOCX",
+        "inspected": True,
+        "parser_tested": False,
+        "structure_metadata": {
+            "input_format": "DOCX",
+            "paragraph_count": 6,
+            "heading_count": 2,
+        },
+        "limitations": "Document inspection only; no ATS parser was run.",
+    }
+    parsed = core._parse_ats(ats)
+    assert parsed.document_inspection is not None
+    assert parsed.document_inspection["structure_metadata"]["paragraph_count"] == 6
+
+    flattened = dict(ats["document_inspection"])
+    flattened.pop("structure_metadata")
+    flattened.update({"header_footer_text": "", "heading_count": 2})
+    with pytest.raises(core.AnalysisValidationError, match="unknown keys"):
+        core._parse_ats({**ats, "document_inspection": flattened})

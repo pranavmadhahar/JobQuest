@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import zipfile
 from pathlib import Path
@@ -308,6 +309,64 @@ def test_missing_local_file_and_corrupt_docx_fail_closed(tmp_path: Path) -> None
     with pytest.raises(ResumeAccessError) as corrupt_error:
         load_resume_file(corrupt)
     assert corrupt_error.value.status == "CORRUPTED"
+
+
+def test_relative_local_resume_path_resolves_against_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(resume_access, "PROJECT_ROOT", tmp_path)
+    (tmp_path / "resume").mkdir()
+    docx = _write_docx(tmp_path / "resume" / "current_resume.docx")
+    result = load_resume_file("resume/current_resume.docx", cache_dir=tmp_path / "cache")
+    assert result.status == "EXTRACTED"
+    assert result.input_format == "DOCX"
+    assert result.identity.provider == "local"
+    assert result.identity.file_id == str(docx.resolve())
+    assert "Candidate Resume" in result.text
+
+
+def test_relative_missing_local_resume_path_reports_resolved_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(resume_access, "PROJECT_ROOT", tmp_path)
+    missing = tmp_path / "resume" / "missing.docx"
+    with pytest.raises(ResumeAccessError) as excinfo:
+        load_resume_evidence(
+            {"candidate": {"resume": {"provider": "local", "path": "resume/missing.docx"}}},
+            cache_dir=tmp_path / "cache",
+        )
+    assert excinfo.value.status == "NOT_FOUND"
+    assert str(missing.resolve()) in str(excinfo.value)
+
+
+def test_relative_corrupt_local_resume_path_reports_resolved_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(resume_access, "PROJECT_ROOT", tmp_path)
+    (tmp_path / "resume").mkdir()
+    corrupt = tmp_path / "resume" / "bad.docx"
+    corrupt.write_bytes(b"not a zip")
+    with pytest.raises(ResumeAccessError) as excinfo:
+        load_resume_evidence(
+            {"candidate": {"resume": {"provider": "local", "path": "resume/bad.docx"}}},
+            cache_dir=tmp_path / "cache",
+        )
+    assert excinfo.value.status == "CORRUPTED"
+    assert str(corrupt.resolve()) in str(excinfo.value)
+
+
+def test_unreadable_local_resume_path_fails_closed(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode-000 files")
+    path = _write_docx(tmp_path / "resume.docx")
+    path.chmod(0)
+    try:
+        with pytest.raises(ResumeAccessError) as excinfo:
+            load_resume_file(path)
+        assert excinfo.value.status == "FETCH_FAILED"
+        assert "could not read resume file" in str(excinfo.value)
+    finally:
+        path.chmod(0o600)
 
 
 def test_empty_inputs_fail_closed(tmp_path: Path) -> None:

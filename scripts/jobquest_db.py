@@ -12,9 +12,10 @@ import contextlib
 import hashlib
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
-SCHEMA_VERSION = "0008"
+SCHEMA_VERSION = "0010"
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 
 
@@ -257,6 +258,92 @@ def health_check(connection: Any) -> dict[str, Any]:
         "schema_migrations": has_migrations,
         "schema_version": get_schema_version(connection),
     }
+
+
+def database_health(
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Return whitelisted PostgreSQL identity/schema health data.
+
+    This is the read-only operation exposed through the CLI. It requires the
+    bridge-supplied DSN and PGPASSFILE, never falls back to discrete
+    JOBQUEST_DB_* settings, rejects JSON persistence, and returns no
+    connection credentials.
+    """
+
+    source = os.environ if environ is None else environ
+
+    def failure(persistence_mode: str | None = None) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": False,
+            "error": {"code": "DATABASE_HEALTH_FAILED"},
+        }
+        if persistence_mode is not None:
+            result["persistence_mode"] = persistence_mode
+        return result
+
+    dsn = source.get("JOBQUEST_DATABASE_URL")
+    pgpass = source.get("PGPASSFILE")
+    if not isinstance(dsn, str) or not dsn.strip():
+        return failure()
+    if not isinstance(pgpass, str) or not pgpass.strip():
+        return failure()
+
+    try:
+        passfile_path = Path(pgpass.strip())
+        if not passfile_path.is_absolute() or not passfile_path.is_file():
+            return failure()
+    except (OSError, ValueError):
+        return failure()
+
+    persistence_raw = source.get("JOBQUEST_PERSISTENCE")
+    if persistence_raw is None:
+        persistence = "postgres"
+    elif not isinstance(persistence_raw, str) or not persistence_raw.strip():
+        return failure()
+    else:
+        persistence = persistence_raw.strip().lower()
+    if persistence == "json":
+        return failure("json")
+    if persistence != "postgres":
+        return failure()
+
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+
+        conninfo = conninfo_to_dict(dsn)
+    except Exception:
+        return failure("postgres")
+    if (
+        not conninfo.get("dbname")
+        or "password" in conninfo
+        or "passfile" in conninfo
+        or "service" in conninfo
+        or "servicefile" in conninfo
+    ):
+        return failure("postgres")
+
+    settings = DatabaseSettings(dsn=dsn)
+    connection: Any = None
+    try:
+        connection = connect(settings)
+        # health_check creates new transactions; this makes them read-only.
+        connection.read_only = True
+        health = health_check(connection)
+        return {
+            "ok": bool(health.get("ok")),
+            "database": health.get("database"),
+            "user": health.get("user"),
+            "server_version": health.get("server_version"),
+            "schema_migrations": bool(health.get("schema_migrations")),
+            "schema_version": health.get("schema_version"),
+            "persistence_mode": "postgres",
+        }
+    except Exception:
+        return failure("postgres")
+    finally:
+        if connection is not None:
+            close(connection)
 
 
 def acquire_run_lock(

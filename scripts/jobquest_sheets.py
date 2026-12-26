@@ -123,6 +123,9 @@ V2_SUITABILITY_VALUES = [
     "Insufficient Evidence",
     "Not Suitable",
 ]
+TRACKER_SUITABILITY_VALUES = list(
+    dict.fromkeys([*SUITABILITY_VALUES, *V2_SUITABILITY_VALUES])
+)
 V2_FLEXIBILITY_VALUES = ["Confirmed Flexible", "Potentially Flexible", "Not Established"]
 V2_RECOMMENDATION_VALUES = [
     "Recommended",
@@ -750,10 +753,10 @@ def validate_new_row(raw: dict[str, Any]) -> None:
 
     if not suitability:
         fail("new opportunity requires Suitability")
-    if suitability not in SUITABILITY_VALUES:
+    if suitability not in TRACKER_SUITABILITY_VALUES:
         fail(
             f"invalid Suitability {suitability!r}; "
-            f"expected one of {SUITABILITY_VALUES}"
+            f"expected one of {TRACKER_SUITABILITY_VALUES}"
         )
 
     if not confidence:
@@ -859,6 +862,12 @@ def build_update_parts_v2(
     left = list(existing[:12])
     middle = list(existing[13:20])
     right = list(existing[22:32])
+
+    job_id = text_value(raw, "job_id", "Job ID")
+    if job_id and str(existing[0]).strip() != job_id:
+        # Keep the tracker keyed to the current opportunity identity; do not
+        # leave a reidentified row pointing at a stale/provisional Job ID.
+        left[0] = job_id
 
     def update_left(index: int, *names: str) -> None:
         value = text_value(raw, *names)
@@ -1225,6 +1234,12 @@ def find_existing_row(
             continue
 
     if not candidates:
+        # Company/title/location alone must not merge a new opportunity into an
+        # existing row. Distinct roles can share an employer, title and location,
+        # while a supplied URL/source/job ID is an exact identity signal. Only
+        # legacy rows with no identifier at all may use the descriptive fallback.
+        if job_id or source_id or job_url:
+            return None, []
         company = normalize_text(text_value(raw, "company", "Company"))
         title = normalize_text(text_value(raw, "job_title", "Job Title"))
         location = normalize_text(text_value(raw, "location", "Location"))
@@ -1271,6 +1286,13 @@ def build_update_parts(
     """
     left = list(existing[:12])
     right = list(existing[13:20])
+
+    job_id = text_value(raw, "job_id", "Job ID")
+    if job_id and str(existing[0]).strip() != job_id:
+        # The current opportunity ID is the identity key. A reidentified
+        # record must not remain keyed to a stale/provisional ID; preserve the
+        # prior ID in Key Gaps/Notes by the caller when auditability matters.
+        left[0] = job_id
 
     def update(index: int, *names: str) -> None:
         value = text_value(raw, *names)
@@ -1394,6 +1416,7 @@ def upsert_opportunities(
     }
 
     processed_row_numbers: set[int] = set()
+    suitability_validation_rows: set[int] = set()
 
     for raw in opportunities:
         if not isinstance(raw, dict):
@@ -1499,6 +1522,8 @@ def upsert_opportunities(
                     match["values"] = updated_values
 
                 processed_row_numbers.add(match["row_number"])
+                if text_value(raw, "suitability", "Suitability") in V2_SUITABILITY_VALUES:
+                    suitability_validation_rows.add(match["row_number"])
 
                 if url_preserved:
                     summary["url_preserved"] += 1
@@ -1513,6 +1538,22 @@ def upsert_opportunities(
                 {
                     "job_id": text_value(raw, "job_id", "Job ID"),
                     "job_url": text_value(raw, "job_url", "Job URL"),
+                    "error": str(exc),
+                }
+            )
+
+    if not dry_run and suitability_validation_rows:
+        try:
+            apply_tracker_suitability_validation(
+                service,
+                spreadsheet_id,
+                tracker,
+                sorted(suitability_validation_rows),
+            )
+        except Exception as exc:  # noqa: BLE001 - report a partial write
+            summary["validation_errors"].append(
+                {
+                    "row_numbers": sorted(suitability_validation_rows),
                     "error": str(exc),
                 }
             )
@@ -1533,6 +1574,7 @@ def build_run_row(record: dict[str, Any]) -> list[Any]:
         (
             "Partial"
             if record.get("assessment_scope")
+            and not record.get("assessment_complete")
             else value("run_status", "Run Status") or "Completed"
         ),
         value("candidate_profile_version", "Candidate Profile Version"),
@@ -1574,6 +1616,50 @@ def append_run_history(
         "A1:T",
         [row],
     )
+
+
+def update_run_history_row(
+    service,
+    spreadsheet_id: str,
+    run_sheet: str,
+    run_id: str,
+    row: list[Any],
+) -> str:
+    """Update the single existing Run History row for run_id in place.
+
+    Returns "updated" after a successful write, "conflict" when the run ID is
+    absent or appears more than once, and "uncertain" when the row width does
+    not match the sheet variant. This helper never appends.
+    """
+    rows, headers = read_sheet_rows_compatible(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        base_headers=RUN_HEADERS,
+        v2_headers=RUN_V2_HEADERS,
+        data_range=RUN_DATA_RANGE,
+    )
+    target = str(run_id).strip()
+    matches = [
+        row_item
+        for row_item in rows
+        if str((row_item.get("values") or [""])[0]).strip() == target
+    ]
+    if len(matches) != 1:
+        return "conflict"
+    expected = len(RUN_V2_HEADERS) if headers == RUN_V2_HEADERS else len(RUN_HEADERS)
+    if len(row) != expected:
+        return "uncertain"
+    row_number = matches[0]["row_number"]
+    end_column = "X" if headers == RUN_V2_HEADERS else "T"
+    write_values(
+        service,
+        spreadsheet_id,
+        run_sheet,
+        f"A{row_number}:{end_column}{row_number}",
+        [list(row)],
+    )
+    return "updated"
 
 
 def run_history_has_run_id(
@@ -2022,7 +2108,7 @@ def apply_formatting(
 
     validation_columns = [
         (11, URL_VALUES),
-        (13, SUITABILITY_VALUES),
+        (13, TRACKER_SUITABILITY_VALUES),
         (14, CONFIDENCE_VALUES),
         (20, APPLICATION_VALUES),
     ]
@@ -2156,7 +2242,7 @@ def apply_tracker_row_validation(
     for row_number in row_numbers:
         for column, values in [
             (11, URL_VALUES),
-            (13, SUITABILITY_VALUES),
+            (13, TRACKER_SUITABILITY_VALUES),
             (14, CONFIDENCE_VALUES),
             (20, APPLICATION_VALUES),
         ]:
@@ -2181,6 +2267,51 @@ def apply_tracker_row_validation(
             spreadsheetId=spreadsheet_id,
             body={"requests": requests},
         ).execute()
+
+
+def apply_tracker_suitability_validation(
+    service,
+    spreadsheet_id: str,
+    tracker: str,
+    row_numbers: list[int],
+) -> None:
+    """Allow exact final-suitability values on updated base Tracker rows."""
+    if not row_numbers:
+        return
+
+    meta = get_metadata(service, spreadsheet_id)
+    sheet = next(
+        (
+            item
+            for item in meta.get("sheets", [])
+            if item["properties"].get("title") == tracker
+        ),
+        None,
+    )
+    if sheet is None:
+        fail(f"worksheet {tracker!r} not found")
+
+    sheet_id = sheet["properties"]["sheetId"]
+    requests = [
+        {
+            "repeatCell": {
+                "range": {
+                    "sheetId": sheet_id,
+                    "startRowIndex": row_number - 1,
+                    "endRowIndex": row_number,
+                    "startColumnIndex": 13,
+                    "endColumnIndex": 14,
+                },
+                "cell": validation_rule(TRACKER_SUITABILITY_VALUES),
+                "fields": "dataValidation",
+            }
+        }
+        for row_number in row_numbers
+    ]
+    service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body={"requests": requests},
+    ).execute()
 
 
 def verify_structure(
@@ -2327,6 +2458,8 @@ def finalize_run_record(
     summary: dict[str, Any],
     opportunities_count: int,
     run_started: str,
+    *,
+    assessment_complete: bool = False,
 ) -> dict[str, Any]:
     """Attach run totals and the actual start timestamp to a Run History record.
 
@@ -2350,6 +2483,7 @@ def finalize_run_record(
 
     record["new_opportunities"] = summary["appended"]
     record["previously_known_opportunities"] = summary["updated"]
+    record["assessment_complete"] = bool(assessment_complete)
 
     validation_errors = summary.get("validation_errors", [])
     partial = bool(
@@ -2360,14 +2494,18 @@ def finalize_run_record(
     notes: list[str] = []
 
     if record.get("assessment_scope"):
-        # Run History synchronization is never a completion authority. The
-        # assessment completion ledger is stored separately and synchronization
-        # cannot promote or preserve the base Run Status as Completed.
-        record["run_status"] = "Partial"
-        record["google_sheets_status"] = "PARTIAL"
-        notes.append(
-            "assessment completion is tracked by its durable ledger; synchronization cannot mark the run Completed"
-        )
+        if assessment_complete:
+            record["run_status"] = "Partial" if partial else "Completed"
+            record["google_sheets_status"] = "PARTIAL" if partial else "OK"
+        else:
+            # Run History synchronization is never a completion authority for
+            # an incomplete assessment scope. A committed COMPLETE ledger is
+            # the only thing that may promote an assessment-scope row.
+            record["run_status"] = "Partial"
+            record["google_sheets_status"] = "PARTIAL"
+            notes.append(
+                "assessment completion is tracked by its durable ledger; synchronization cannot mark the run Completed"
+            )
     else:
         record["run_status"] = "Partial" if partial else "Completed"
         record["google_sheets_status"] = "PARTIAL" if partial else "OK"
@@ -2620,6 +2758,42 @@ def cmd_sync(args: argparse.Namespace) -> int:
         )
         tracker_variant = meta.get("tracker_variant", "base")
 
+        # A Run History row is the durable record that this run was already
+        # synchronized. Check before the tracker upsert so a repeated sync is a
+        # no-op rather than updating tracker data while omitting a new history
+        # row. The fallback path below still guards the race after a partial write.
+        existing_run_id = str(run_record.get("run_id") or "").strip()
+        existing_incomplete_run_id = ""
+        if existing_run_id:
+            has_run_id = (
+                run_history_has_run_id_v2
+                if tracker_variant == "v2"
+                else run_history_has_run_id
+            )
+            if has_run_id(
+                service,
+                spreadsheet_id,
+                run_sheet,
+                existing_run_id,
+            ):
+                if _workflow_record_complete(run_record):
+                    # A complete run record is an idempotent no-op.
+                    print(
+                        json.dumps(
+                            {
+                                "run_history_status": "already_present",
+                                "run_record": run_record,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    )
+                    return 0
+                # An incomplete record for an existing run ID is a duplicate or
+                # conflicting sync. Apply the idempotent tracker update, but do
+                # not append a second Run History row.
+                existing_incomplete_run_id = existing_run_id
+
         if meta.get("tracker_variant", "base") == "v2":
             summary = upsert_opportunities_v2(
                 service,
@@ -2639,6 +2813,41 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
         tracker_summary = summary
         tracker_work_completed = True
+
+        if existing_incomplete_run_id:
+            if args.dry_run:
+                print(
+                    json.dumps(
+                        {
+                            "dry_run": True,
+                            "tracker": summary,
+                            "run_history_status": "already_present",
+                            "run_record": run_record,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 2
+            print(
+                json.dumps(
+                    {
+                        "tracker": summary,
+                        "run_history_status": "already_present",
+                        "run_record": run_record,
+                        "run_history_error": "existing run ID",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            print(
+                "WARNING: Tracker updates were applied, and a Run History "
+                "record with this run ID already exists; not appending a "
+                "duplicate.",
+                file=sys.stderr,
+            )
+            return 1
 
         run_record = finalize_run_record(
             run_record,
@@ -2695,6 +2904,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 )
             )
             return 0 if run_is_clean(summary) and workflow_complete else 2
+
+        
 
         if tracker_variant == "v2":
             run_row = build_run_row_v2(

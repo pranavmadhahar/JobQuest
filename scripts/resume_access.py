@@ -2,10 +2,13 @@
 """Shared, read-only resume access and extraction.
 
 This module is the single JobQuest entry point for obtaining actual resume
-content.  It supports embedded profile text, local plain-text/DOCX/PDF files,
-and Google Drive/Docs retrieval through the existing Hermes Google Workspace
-skill.  It does not create OAuth credentials, scopes, or a second token store;
-Drive calls use the skill's existing CLI and its existing credential file.
+content.  It supports embedded profile text and local plain-text/DOCX/PDF
+files.  The local DOCX at the configured path is the canonical JobQuest
+Resume Intelligence source.  Google Drive/Docs retrieval remains an opt-in
+legacy path through the existing Hermes Google Workspace skill for existing
+configurations; it is not the canonical source.  It does not create OAuth
+credentials, scopes, or a second token store; Drive calls use the skill's
+existing CLI and its existing credential file.
 
 The returned :class:`ExtractionResult` carries normalized text plus document
 identity, extraction status, format-specific structure metadata, and provenance.
@@ -35,6 +38,19 @@ DEFAULT_CACHE_DIR = (
     / "resume_cache"
 )
 EXTRACTOR_VERSION = "resume-access-1"
+
+
+def _resolve_local_path(value: str | Path) -> Path:
+    """Resolve a configured local path against the JobQuest project root.
+
+    Relative paths are project-root-relative (for example
+    ``data/resume/current_resume.docx``); absolute paths are used as-is.
+    """
+    path = Path(str(value)).expanduser()
+    if path.is_absolute():
+        return path
+    return (PROJECT_ROOT / path).resolve()
+
 
 GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
 DOCX_MIME = (
@@ -932,6 +948,30 @@ def _load_drive(
     return result
 
 
+def _extract_local_bytes(
+    data: bytes,
+    *,
+    path: Path,
+    mime_type: str,
+    identity: DocumentIdentity,
+) -> ExtractionResult:
+    """Extract a local document and include the full path in failures."""
+    try:
+        return _extract_bytes(
+            data,
+            filename=path.name,
+            mime_type=mime_type,
+            identity=identity,
+        )
+    except ResumeAccessError as exc:
+        raise ResumeAccessError(
+            exc.status,
+            f"{exc} (resume file: {path})",
+            identity=exc.identity,
+            errors=exc.errors,
+        ) from exc
+
+
 def _load_local(
     path: Path,
     *,
@@ -942,12 +982,16 @@ def _load_local(
     except FileNotFoundError as exc:
         raise ResumeAccessError(
             "NOT_FOUND",
-            f"resume file not found: {path}",
+            f"resume file not found: {path}. "
+            "Set candidate.resume.path to the local DOCX (for example "
+            "data/resume/current_resume.docx) or update the configured path.",
         ) from exc
     except OSError as exc:
         raise ResumeAccessError(
             "FETCH_FAILED",
-            f"could not read resume file {path}: {exc}",
+            f"could not read resume file {path}: {exc}. "
+            "Check that the file exists, is a regular file, and is readable "
+            "by the JobQuest process (directory 700, file 0600).",
         ) from exc
 
     identity = _local_identity(path, data)
@@ -956,9 +1000,9 @@ def _load_local(
     if cached is not None:
         return cached
 
-    result = _extract_bytes(
+    result = _extract_local_bytes(
         data,
-        filename=path.name,
+        path=path,
         mime_type=_mime_for_path(path),
         identity=identity,
     )
@@ -1008,15 +1052,26 @@ def load_resume_file(
     *,
     cache_dir: Path | None = DEFAULT_CACHE_DIR,
 ) -> ExtractionResult:
-    """Load and extract a local plain-text, DOCX or text-based PDF resume."""
+    """Load and extract a local plain-text, DOCX or text-based PDF resume.
 
-    resume_path = Path(path).expanduser()
+    Relative paths resolve against the JobQuest project root; absolute paths
+    are used as-is.  The configured local DOCX is the canonical JobQuest
+    Resume Intelligence source.
+    """
+
+    resume_path = _resolve_local_path(path)
     if not resume_path.exists():
-        raise ResumeAccessError("NOT_FOUND", f"resume file not found: {resume_path}")
+        raise ResumeAccessError(
+            "NOT_FOUND",
+            f"resume file not found: {resume_path}. "
+            "Set candidate.resume.path to the local DOCX (for example "
+            "data/resume/current_resume.docx) or update the configured path.",
+        )
     if not resume_path.is_file():
         raise ResumeAccessError(
             "UNSUPPORTED",
-            f"resume path is not a regular file: {resume_path}",
+            f"resume path is not a regular file: {resume_path}. "
+            "Configure candidate.resume.path to a local file.",
         )
     return _load_local(resume_path, cache_dir=cache_dir)
 
@@ -1050,6 +1105,8 @@ def load_resume_evidence(
 ) -> ExtractionResult:
     """Load actual resume content for a candidate profile.
 
+    Local paths are canonical for JobQuest Resume Intelligence; Google
+    Drive/Docs remains an opt-in legacy source for existing configurations.
     The candidate YAML profile is never used as a substitute for the resume
     document.  If ``candidate.resume`` is missing, this fails closed.
     """
@@ -1106,31 +1163,33 @@ def load_resume_evidence(
             )
         return _load_drive(str(file_id), cache_dir=cache_dir)
 
+    # Local is canonical for JobQuest Resume Intelligence. Google Drive/Docs
+    # remains an opt-in legacy source for existing configurations.
     if provider in {"local", "file", "filesystem", ""}:
         path: Path | None = None
         if path_value:
-            path = Path(str(path_value)).expanduser()
+            path = _resolve_local_path(path_value)
         elif file_id:
-            configured = Path(str(file_id)).expanduser()
-            if not configured.is_absolute():
-                configured = PROJECT_ROOT / configured
-            if configured.exists():
-                path = configured
+            path = _resolve_local_path(file_id)
         if path is None:
             raise ResumeAccessError(
                 "MISSING",
                 "candidate.resume.path (local) or candidate.resume.file_id "
-                "(Google Drive) is required",
+                "(local path fallback) is required; the structured candidate "
+                "profile is not a substitute for the resume document",
             )
         if not path.exists():
             raise ResumeAccessError(
                 "NOT_FOUND",
-                f"resume file not found: {path}",
+                f"resume file not found: {path}. "
+                "Set candidate.resume.path to the local DOCX (for example "
+                "data/resume/current_resume.docx) or update the configured path.",
             )
         if not path.is_file():
             raise ResumeAccessError(
                 "UNSUPPORTED",
-                f"resume path is not a regular file: {path}",
+                f"resume path is not a regular file: {path}. "
+                "Configure candidate.resume.path to a local file.",
             )
         return _load_local(path, cache_dir=cache_dir)
 

@@ -15,7 +15,7 @@ import pytest
 
 from scripts.opportunity_repository import InMemoryOpportunityRepository
 from scripts.assessment_repository import InMemoryAssessmentRepository
-from scripts.jobquest_sheets import finalize_run_record
+from scripts.jobquest_sheets import RUN_HEADERS, build_run_row, finalize_run_record
 from scripts.llm_calls import LLMCallLedger
 from scripts.pipeline import PipelineDependencies, PipelineResult, run_pipeline
 from scripts.assessment_work_items import RunCompletionLedger
@@ -289,7 +289,8 @@ def test_reporting_sync_cannot_mark_assessment_scope_completed() -> None:
         "run_summary": "assessment pending",
     }
     finalized = finalize_run_record(
-        record, _sync_summary(), 1, "2026-12-19T00:00:00Z"
+        record, _sync_summary(), 1, "2026-12-19T00:00:00Z",
+        assessment_complete=False,
     )
     assert finalized["run_status"] == "Partial"
     assert finalized["google_sheets_status"] == "PARTIAL"
@@ -304,10 +305,55 @@ def test_reporting_sync_cannot_mark_assessment_scope_completed_even_with_claimed
         "run_summary": "finalized",
     }
     finalized = finalize_run_record(
-        record, _sync_summary(), 1, "2026-12-19T00:00:00Z"
+        record, _sync_summary(), 1, "2026-12-19T00:00:00Z",
+        assessment_complete=False,
     )
     assert finalized["run_status"] == "Partial"
     assert finalized["google_sheets_status"] == "PARTIAL"
+
+
+def test_reporting_sync_can_complete_complete_assessment_scope() -> None:
+    record = {
+        "run_id": "assessment-run",
+        "run_status": "Completed",
+        "assessment_scope": True,
+        "assessment_complete": True,
+        "run_summary": "20 terminal assessments; status Completed",
+    }
+    finalized = finalize_run_record(
+        record, _sync_summary(), 20, "2026-12-19T00:00:00Z",
+        assessment_complete=True,
+    )
+    assert finalized["run_status"] == "Completed"
+    assert finalized["google_sheets_status"] == "OK"
+    assert finalized["assessment_scope"] is True
+    assert finalized["assessment_complete"] is True
+
+
+def test_reporting_row_builder_can_complete_complete_assessment_scope() -> None:
+    row = build_run_row_v2(
+        {
+            "run_id": "assessment-run",
+            "assessment_scope": True,
+            "assessment_complete": True,
+            "run_status": "Completed",
+        }
+    )
+    assert len(row) == 24
+    assert row[2] == "Completed"
+
+
+def test_reporting_base_row_builder_can_complete_complete_assessment_scope() -> None:
+    row = build_run_row(
+        {
+            "run_id": "assessment-run",
+            "assessment_scope": True,
+            "assessment_complete": True,
+            "run_status": "Completed",
+        }
+    )
+    assert len(row) == len(RUN_HEADERS)
+    assert row[2] == "Completed"
 
 
 def test_reporting_row_builder_cannot_promote_assessment_scope() -> None:

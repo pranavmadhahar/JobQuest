@@ -2,7 +2,7 @@ schema_version: 1
 references:
 - id: SKILL
   path: .agents/skills/jobquest/SKILL.md
-  hash: eaa02d6d95da834eda65f6c8584b6300513a12dafe6083c1e2a8408eadb5fd1f
+  hash: cb18287ca03b7d81b5ff80cd35a512c15326084462e87b5f24a913cc05b9cb54
   stages:
   - l1
   - l2
@@ -55,10 +55,26 @@ references:
   mandatory: true
 - id: configuration
   path: .agents/skills/jobquest/references/configuration.md
-  hash: 300b235a17587194f70d5822ada8db4353e475d4a870059cfefa0c5b7f23b0cf
+  hash: 6aef983e8659f3ae4ed654a0a92a5e86a44899321fc098775a7351ac4c9f7968
   stages:
   - l1
   - l2
   - preliminary
   - final
+  mandatory: false
+- id: opportunity-discovery
+  path: .agents/skills/jobquest/references/opportunity-discovery.md
+  hash: 551ebaf7411e25d3c6155a6c38da2c0a7af42b65a9cc3e635f1fec544dffe0ac
+  stages:
+  - l1
+  - l2
+  - preliminary
+  - final
+  mandatory: true
+- id: resume-intelligence
+  path: .agents/skills/jobquest/references/resume-intelligence.md
+  hash: e7e31fe621237dc57c3940a6a5acf025a868293b191aa0db8bfcc5ffa45bfa56
+  stages:
+  - l1
+  - l2
   mandatory: false

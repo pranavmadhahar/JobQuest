@@ -152,6 +152,55 @@ JOBQUEST_SUBMIT_ASSESSMENT = {
 }
 
 
+JOBQUEST_SUBMIT_CONTINUATION_ASSESSMENT = {
+    "name": "jobquest_submit_continuation_assessment",
+    "description": (
+        "Validate and persist L2 submissions against the explicitly approved "
+        "five-opportunity continuation scope revision. This path reuses the "
+        "persisted raw listings, opportunity identities and L1 rows captured in "
+        "that revision; it never re-imports, re-resolves identities, reruns L1 "
+        "or calls a model. Any raw, provenance or L1 change is rejected before "
+        "a write. PRELIMINARY/FINAL submissions are not accepted here."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "expected_scope_id": {
+                "type": "string",
+                "description": "The original prepared scope id (not the continuation id).",
+            },
+            "expected_context_fingerprint": {"type": "string"},
+            "expected_raw_listing_ids": {"type": "array", "items": {"type": "string"}},
+            "expected_opportunity_ids": {"type": "array", "items": {"type": "string"}},
+            "expected_l1_ids": {
+                "type": "object",
+                "description": "Mapping opportunity_id to the persisted L1 row id.",
+            },
+            "candidate": {"type": "object"},
+            "preferences": {"type": "object"},
+            "manifest": {"type": "string"},
+            "submissions": {
+                "type": "array",
+                "description": "L2-only objects with opportunity_id and l2.",
+            },
+        },
+        "required": [
+            "run_id",
+            "expected_scope_id",
+            "expected_context_fingerprint",
+            "expected_raw_listing_ids",
+            "expected_opportunity_ids",
+            "expected_l1_ids",
+            "candidate",
+            "preferences",
+            "manifest",
+            "submissions",
+        ],
+    },
+}
+
+
 JOBQUEST_ASSESSMENT_STATUS = {
     "name": "jobquest_assessment_status",
     "description": (
@@ -167,6 +216,24 @@ JOBQUEST_ASSESSMENT_STATUS = {
             "scope_id": {"type": "string"},
         },
         "required": ["run_id"],
+    },
+}
+
+
+JOBQUEST_DATABASE_HEALTH = {
+    "name": "jobquest_database_health",
+    "description": (
+        "Read-only PostgreSQL connectivity and schema identity through the "
+        "JobQuest CLI bridge. Returns database, user, server_version, "
+        "schema_migrations, schema_version, and persistence_mode. Accepts an "
+        "empty object only and never returns DSNs, passwords, PGPASSFILE "
+        "paths, or credentials."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False,
     },
 }
 
@@ -233,6 +300,22 @@ JOBQUEST_PREPARE_RESUME = {
         "type": "object",
         "properties": {
             "run_id": {"type": "string"},
+            "execution_id": {
+                "type": "string",
+                "description": (
+                    "Optional isolated Resume Intelligence execution identifier. "
+                    "When set for a fresh recovery execution, supersedes_execution "
+                    "must identify the exhausted prior execution and audit artifacts."
+                ),
+            },
+            "supersedes_execution": {
+                "type": "object",
+                "description": (
+                    "Required with a fresh execution_id. Contains the prior run_id, "
+                    "optional prior execution_id, and verified audit_artifacts "
+                    "(relative path, SHA-256, and ledger_attempt or disposition)."
+                ),
+            },
             "candidate": {"type": "object"},
             "preferences": {"type": "object"},
             "resume_text": {"type": "string"},
@@ -266,9 +349,26 @@ JOBQUEST_SUBMIT_RESUME = {
         "type": "object",
         "properties": {
             "run_id": {"type": "string"},
+            "execution_id": {
+                "type": "string",
+                "description": "The execution_id returned by jobquest_prepare_resume, when present.",
+            },
             "completion": {
                 "type": "object",
-                "description": "Hermes completion mapping with non-empty content",
+                "description": (
+                    "Hermes completion mapping. content may be a JSON string or "
+                    "native JSON object; both are serialized then passed through "
+                    "the same strict Resume Intelligence validator."
+                ),
+                "properties": {
+                    "content": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {"type": "object"},
+                        ],
+                    },
+                },
+                "required": ["content"],
             },
             "correction_attempt": {"type": "integer", "minimum": 0, "maximum": 1},
             "data_dir": {"type": "string"},

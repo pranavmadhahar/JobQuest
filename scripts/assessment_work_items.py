@@ -503,3 +503,99 @@ class RunReconciliation:
             metrics=dict(data.get("metrics") or {}),
             updated_at=str(data.get("updated_at") or ""),
         )
+
+
+@dataclass
+class AssessmentScopeRevision:
+    """Append-only scope revision snapshot; the head is stored separately."""
+
+    run_id: str
+    revision: int
+    revision_kind: str
+    scope_id: str
+    raw_batch_fingerprint: str
+    context_fingerprint: str
+    candidate_id: str
+    policy_id: str
+    raw_listing_ids: list[str] = field(default_factory=list)
+    opportunity_ids: list[str] = field(default_factory=list)
+    raw_listing_provenance: list[dict[str, Any]] = field(default_factory=list)
+    raw_record_fingerprints: dict[str, str] = field(default_factory=dict)
+    l1_rows: list[dict[str, Any]] = field(default_factory=list)
+    scope_snapshot: dict[str, Any] = field(default_factory=dict)
+    parent_scope_id: str = ""
+    reason: str = ""
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        self.raw_listing_ids = list(self.raw_listing_ids or [])
+        self.opportunity_ids = list(self.opportunity_ids or [])
+        self.raw_listing_provenance = [dict(item) for item in self.raw_listing_provenance or []]
+        self.raw_record_fingerprints = dict(self.raw_record_fingerprints or {})
+        self.l1_rows = [dict(item) for item in self.l1_rows or []]
+        self.scope_snapshot = dict(self.scope_snapshot or {})
+        if not self.run_id or self.revision < 0:
+            raise AssessmentValidationError("scope revision needs run_id and nonnegative revision")
+        if self.revision_kind not in {"ORIGINAL", "CONTINUATION"}:
+            raise AssessmentValidationError("invalid scope revision kind")
+        if not self.scope_id or not self.raw_batch_fingerprint or not self.context_fingerprint:
+            raise AssessmentValidationError("scope revision fingerprints and scope_id are required")
+        if not self.candidate_id or not self.policy_id:
+            raise AssessmentValidationError("scope revision candidate_id and policy_id are required")
+        if len(self.raw_listing_ids) != len(set(self.raw_listing_ids)):
+            raise AssessmentValidationError("scope revision raw_listing_ids must be unique")
+        if len(self.opportunity_ids) != len(set(self.opportunity_ids)):
+            raise AssessmentValidationError("scope revision opportunity_ids must be unique")
+        if self.revision == 0 and self.parent_scope_id:
+            raise AssessmentValidationError("original scope revision cannot have a parent")
+        if self.revision > 0 and not self.parent_scope_id:
+            raise AssessmentValidationError("continuation scope revision requires a parent")
+        if self.revision_kind == "ORIGINAL" and self.revision != 0:
+            raise AssessmentValidationError("only revision zero may be ORIGINAL")
+        if self.revision_kind == "CONTINUATION" and self.revision == 0:
+            raise AssessmentValidationError("revision zero must be ORIGINAL")
+        if self.revision_kind == "CONTINUATION" and not self.reason.strip():
+            raise AssessmentValidationError("continuation scope revision requires a reason")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "revision": self.revision,
+            "revision_kind": self.revision_kind,
+            "scope_id": self.scope_id,
+            "parent_scope_id": self.parent_scope_id,
+            "raw_batch_fingerprint": self.raw_batch_fingerprint,
+            "context_fingerprint": self.context_fingerprint,
+            "candidate_id": self.candidate_id,
+            "policy_id": self.policy_id,
+            "raw_listing_ids": list(self.raw_listing_ids),
+            "opportunity_ids": list(self.opportunity_ids),
+            "raw_listing_provenance": [dict(item) for item in self.raw_listing_provenance],
+            "raw_record_fingerprints": dict(self.raw_record_fingerprints),
+            "l1_rows": [dict(item) for item in self.l1_rows],
+            "scope_snapshot": dict(self.scope_snapshot),
+            "reason": self.reason,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "AssessmentScopeRevision":
+        return cls(
+            run_id=str(data["run_id"]),
+            revision=int(data["revision"]),
+            revision_kind=str(data["revision_kind"]),
+            scope_id=str(data["scope_id"]),
+            raw_batch_fingerprint=str(data["raw_batch_fingerprint"]),
+            context_fingerprint=str(data["context_fingerprint"]),
+            candidate_id=str(data["candidate_id"]),
+            policy_id=str(data["policy_id"]),
+            raw_listing_ids=list(data.get("raw_listing_ids") or []),
+            opportunity_ids=list(data.get("opportunity_ids") or []),
+            raw_listing_provenance=list(data.get("raw_listing_provenance") or []),
+            raw_record_fingerprints=dict(data.get("raw_record_fingerprints") or {}),
+            l1_rows=list(data.get("l1_rows") or []),
+            scope_snapshot=dict(data.get("scope_snapshot") or {}),
+            parent_scope_id=str(data.get("parent_scope_id") or ""),
+            reason=str(data.get("reason") or ""),
+            created_at=str(data.get("created_at") or ""),
+        )

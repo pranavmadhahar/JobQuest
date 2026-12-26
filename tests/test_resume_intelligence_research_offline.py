@@ -270,7 +270,7 @@ def test_research_validation_rejects_adjacent_role_outside_target_domains() -> N
     brief = _brief(
         _valid_findings(),
         adjacent_roles=[
-            {"role": "E-Rickshaw Operations Manager", "domain": "E-rickshaw segment"}
+            {"role": "Maritime Logistics Operations Manager", "domain": "Maritime logistics"}
         ],
     )
     with pytest.raises(ResearchError, match="not one of research.scope.target_domains"):
@@ -280,7 +280,7 @@ def test_research_validation_rejects_adjacent_role_outside_target_domains() -> N
 def test_research_validation_rejects_target_domain_outside_allowed_domains() -> None:
     brief = _brief(
         _valid_findings(),
-        target_domains=["AI application development", "E-rickshaw segment"],
+        target_domains=["AI application development", "Maritime logistics"],
     )
     with pytest.raises(ResearchError, match="not in the explicitly selected"):
         validate_research_brief(
@@ -528,24 +528,30 @@ def test_level2_cli_passes_research_evidence_and_level2_stage(
     assert "Python and SQL orchestration" in model.calls[0][2]
 
 
-def test_research_domains_use_real_candidate_selection() -> None:
-    root = Path(__file__).resolve().parents[1]
-    candidate = yaml.safe_load(
-        (root / "config/local/candidate.yaml").read_text(encoding="utf-8")
-    )
-    preferences = yaml.safe_load(
-        (root / "config/local/preferences.yaml").read_text(encoding="utf-8")
-    )
-    allowed = integration._research_allowed_domains(candidate, preferences)
+def test_research_domains_use_explicit_candidate_selection(
+    tmp_path: Path,
+) -> None:
+    candidate_path, preferences_path = _fixture_paths(tmp_path)
+    candidate_obj = yaml.safe_load(candidate_path.read_text(encoding="utf-8"))
+    preferences_obj = yaml.safe_load(preferences_path.read_text(encoding="utf-8"))
+    candidate_obj["candidate"]["career_interests"]["domains"] = [
+        "AI application development",
+        "Full-Stack Development",
+    ]
+    candidate_path.write_text(yaml.safe_dump(candidate_obj), encoding="utf-8")
+    allowed = integration._research_allowed_domains(candidate_obj, preferences_obj)
     assert allowed is not None
     assert "AI application development" in allowed
     with pytest.raises(ResearchError, match="not in the explicitly selected"):
         validate_research_brief(
             _brief(
                 _valid_findings(),
-                target_domains=["E-rickshaw segment"],
+                target_domains=["Maritime logistics"],
                 adjacent_roles=[
-                    {"role": "E-Rickshaw Operations Manager", "domain": "E-rickshaw segment"}
+                    {
+                        "role": "Maritime Logistics Operations Manager",
+                        "domain": "Maritime logistics",
+                    }
                 ],
             ),
             allowed_domains=allowed,
@@ -585,11 +591,11 @@ def test_level2_enforces_candidate_selected_target_domains(
         json.dumps(
             _brief(
                 _valid_findings(),
-                target_domains=["E-rickshaw segment"],
+                target_domains=["Maritime logistics"],
                 adjacent_roles=[
                     {
-                        "role": "E-Rickshaw Operations Manager",
-                        "domain": "E-rickshaw segment",
+                        "role": "Maritime Logistics Operations Manager",
+                        "domain": "Maritime logistics",
                     }
                 ],
             )

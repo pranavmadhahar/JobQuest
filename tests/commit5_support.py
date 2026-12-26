@@ -172,6 +172,8 @@ def evaluation(
     }
     if missing is not None:
         item["missing_information"] = missing
+        if missing:
+            item["evidence"] = {**item["evidence"], "limitations": list(missing)}
     item.update(overrides)
     return item
 

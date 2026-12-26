@@ -1,5 +1,7 @@
 # Private configuration
 config/local/
+/data/resume/*
+!/data/resume/example.resume.txt
 .env
 .env.*
 !.env.example

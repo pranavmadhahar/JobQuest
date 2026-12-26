@@ -220,6 +220,29 @@ The execution state should be preserved between discovery cycles. It allows subs
 
 The result may contain additional fields as the discovery engine evolves.
 
+### 4. career_decision_support.report
+
+Builds a read-only Career Decision Support report from persisted candidate, assessment, opportunity and Employer Intelligence evidence for an existing run. It does not write database records, rerun discovery/L1/L2, rebuild Employer Intelligence, or change assessment outcomes.
+
+Payload:
+
+```json
+{
+  "run_id": "jq-fresh-20261222t102600z",
+  "write_report": false,
+  "report_path": "reports/JobQuest_Career_Decision_Support_<run_id>.md"
+}
+```
+
+Fields:
+
+- `run_id`: string; required; must identify one run with current L2 work items.
+- `opportunity_ids`: optional string array; when omitted, all L2-scope opportunities in the run are included. Unknown IDs or IDs outside the run fail closed.
+- `write_report`: optional boolean; default `false`. When true, writes the Markdown report to `report_path` or a default `reports/JobQuest_Career_Decision_Support_<run_id>.md` path.
+- `report_path`: optional string; must be a string when supplied. Defaults to the reports path when `write_report` is true and no path is supplied.
+
+The result contains `ok`, `run_id`, `count`, `report` (structured evidence and recommendations) and `markdown`. The report is information-gated when all scoped assessments are `INSUFFICIENT_INFORMATION`; it does not rank opportunities or recommend applications.
+
 ## Success response
 
 ```json

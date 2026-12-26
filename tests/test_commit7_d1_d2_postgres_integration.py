@@ -15,6 +15,7 @@ import psycopg
 import pytest
 
 from scripts.assessment_repository import PostgresAssessmentRepository
+from scripts.assessment_work_items import AssessmentResult, RunProtection
 from scripts.assessment_workflow import (
     assessment_status,
     finalize_assessment,
@@ -270,3 +271,90 @@ def test_d2_postgres_missing_company_with_sufficient_evidence_is_suitable() -> N
     assert opportunity["company"] == ""
     assert opportunity["job_title"] == raw_listing["job_title"]
     assert opportunity["canonical_url"] == raw_listing["canonical_url"]
+
+
+def test_d3_postgres_rejects_protected_canonical_contradicted_by_final() -> None:
+    run_id = _unique("commit7-d3-pg")
+    data = payload(
+        run_id,
+        [
+            raw(
+                _unique("pg-protected"),
+                title="Protected Engineer",
+                company="Globex",
+            )
+        ],
+    )
+    prepared = prepare_assessment(data)
+    assert prepared["ok"], prepared.get("error")
+    assert prepared["scope"]["unique_opportunity_count"] == 1
+    opportunity_id = prepared["scope"]["opportunity_ids"][0]
+
+    with psycopg.connect(DSN) as connection:
+        repository = PostgresAssessmentRepository(connection)
+        canonical = repository.record_assessment_result(
+            AssessmentResult(
+                opportunity_id=opportunity_id,
+                candidate_id="candidate",
+                policy_id="policy",
+                assessment_status="ASSESSED",
+                assessment_outcome="NOT_SUITABLE",
+                evidence={"basis": "synthetic protected historical"},
+                assessed_at="2020-01-01T00:00:00+00:00",
+            )
+        )
+        repository.protect_assessment(
+            RunProtection(
+                run_id=run_id,
+                opportunity_id=opportunity_id,
+                assessment_id=canonical.assessment_id,
+                reason="synthetic protected historical assessment",
+            )
+        )
+        reconciliation = repository.get_reconciliation(run_id)
+        assert reconciliation is not None
+        reconciliation.preserved_count = 1
+        reconciliation.newly_assessed_count = 0
+        reconciliation.terminal_assessed_count = 1
+        reconciliation.pending_count = 0
+        reconciliation.failed_count = 0
+        reconciliation.blocked_count = 0
+        reconciliation.unresolved_identity_count = 0
+        reconciliation.duplicate_nonjob_invalid_count = 0
+        repository.record_reconciliation(reconciliation)
+        connection.commit()
+
+    submission = _submission(
+        opportunity_id,
+        preliminary=evaluation(opportunity_id, stage="PRELIMINARY"),
+        final=evaluation(
+            opportunity_id,
+            stage="FINAL",
+            overall="Insufficient Evidence",
+            recommendation="Further Review",
+            missing=["required job details"],
+            technical_alignment="Strong",
+            experience_eligibility="Insufficient Evidence",
+        ),
+    )
+    submitted = submit_assessment(
+        {**data, "submissions": [submission], **common(data, [opportunity_id])}
+    )
+    assert submitted["ok"], submitted.get("error")
+
+    finalized = finalize_assessment({"run_id": run_id})
+
+    assert finalized["ok"] is False
+    assert finalized["status"] == "Partial"
+    assert finalized["error"]["code"] == "COMPLETION_REJECTED"
+    assert "conflicts with detailed FINAL" in finalized["error"]["message"]
+
+    with psycopg.connect(DSN) as connection:
+        repository = PostgresAssessmentRepository(connection)
+        current = repository.current_assessment_result(
+            opportunity_id, "candidate", "policy"
+        )
+        assert current is not None
+        assert current.assessment_id == canonical.assessment_id
+        assert current.assessment_outcome == "NOT_SUITABLE"
+        assert repository.get_completion_ledger(run_id) is None

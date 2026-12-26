@@ -255,11 +255,15 @@ def build_evaluation_prompt(
         + '"barrier_evidence":{},'
         + '"barrier_confidence":"",'
         + '"reason_codes":[],'
+        + '"missing_information":[],'
         + '"evidence":{}}\n'
         + _evaluation_matrix_text()
         + "\nDerive overall_suitability exactly from the matrix. Derive "
         "recommendation from the fixed recommendation map. Do not use a "
         "different cell or invent an outcome.\n"
+        + "Populate missing_information only with specific information gaps "
+        + "supported by supplied resume, listing, research, or verification "
+        + "evidence; do not infer technical gaps from unavailable sources.\n"
         + "A Not Suitable overall result is allowed "
         + "only with a genuine mandatory barrier and barrier evidence. "
         + "Do not use prohibited automatic exclusion reasons."

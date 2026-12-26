@@ -87,7 +87,7 @@ def test_acquire_run_lock_uses_set_config_not_parameterized_set() -> None:
 def test_schema_version_matches_final_migration() -> None:
     versions = [version for version, _ in discover_migrations(MIGRATIONS)]
 
-    assert SCHEMA_VERSION == "0008"
+    assert SCHEMA_VERSION == "0010"
     assert SCHEMA_VERSION == max(versions)
 
 
@@ -121,10 +121,320 @@ class _VersionConnection:
 
 
 def test_assert_schema_version_accepts_final_and_rejects_stale() -> None:
-    assert assert_schema_version(_VersionConnection("0008")) == "0008"
+    assert assert_schema_version(_VersionConnection("0010")) == "0010"
 
     with pytest.raises(DatabaseError):
         assert_schema_version(_VersionConnection("0007"))
+
+
+def test_database_health_uses_explicit_dsn_read_only_and_whitelists_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    dsn = "postgresql://jobquest@127.0.0.1:5432/jobquest_it_disposable"
+    environment = {
+        "JOBQUEST_DATABASE_URL": dsn,
+        "PGPASSFILE": str(passfile),
+        "JOBQUEST_PERSISTENCE": "postgres",
+        "JOBQUEST_DB_NAME": "production",
+        "JOBQUEST_DB_HOST": "production.example",
+    }
+    connection = _HealthConnection()
+    captured: dict[str, object] = {}
+
+    def fake_connect(settings):
+        captured["settings"] = settings
+        return connection
+
+    def fake_health_check(actual_connection):
+        captured["read_only"] = actual_connection.read_only
+        return {
+            "ok": True,
+            "database": "jobquest_it_disposable",
+            "user": "jobquest",
+            "server_version": "PostgreSQL 17.12",
+            "schema_migrations": True,
+            "schema_version": "0010",
+            "dsn": "must-not-escape",
+            "password": "must-not-escape",
+            "passfile": "must-not-escape",
+        }
+
+    monkeypatch.setattr(jobquest_db, "connect", fake_connect)
+    monkeypatch.setattr(jobquest_db, "health_check", fake_health_check)
+
+    result = jobquest_db.database_health(environment)
+
+    assert result == {
+        "ok": True,
+        "database": "jobquest_it_disposable",
+        "user": "jobquest",
+        "server_version": "PostgreSQL 17.12",
+        "schema_migrations": True,
+        "schema_version": "0010",
+        "persistence_mode": "postgres",
+    }
+    assert getattr(captured["settings"], "dsn") == dsn
+    assert captured["read_only"] is True
+    assert connection.closed is True
+    assert "production" not in str(result)
+    assert "must-not-escape" not in str(result)
+
+
+def test_database_health_rejects_json_without_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    monkeypatch.setattr(
+        jobquest_db,
+        "connect",
+        lambda *_args, **_kwargs: pytest.fail("must not connect in JSON mode"),
+    )
+
+    result = jobquest_db.database_health(
+        {
+            "JOBQUEST_DATABASE_URL": (
+                "postgresql://jobquest@127.0.0.1:5432/jobquest_it_disposable"
+            ),
+            "PGPASSFILE": str(passfile),
+            "JOBQUEST_PERSISTENCE": "json",
+        }
+    )
+
+    assert result == {
+        "ok": False,
+        "persistence_mode": "json",
+        "error": {"code": "DATABASE_HEALTH_FAILED"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("JOBQUEST_DATABASE_URL", None),
+        ("JOBQUEST_DATABASE_URL", ""),
+        ("JOBQUEST_DATABASE_URL", "   "),
+        ("JOBQUEST_DATABASE_URL", 123),
+        ("PGPASSFILE", None),
+        ("PGPASSFILE", ""),
+        ("PGPASSFILE", "   "),
+        ("PGPASSFILE", 123),
+        ("PGPASSFILE", "relative.pgpass"),
+    ],
+)
+def test_database_health_rejects_invalid_bound_values_before_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    key: str,
+    value: object,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    environment: dict[str, object] = {
+        "JOBQUEST_DATABASE_URL": (
+            "postgresql://jobquest@127.0.0.1:5432/jobquest_it_disposable"
+        ),
+        "PGPASSFILE": str(passfile),
+        "JOBQUEST_PERSISTENCE": "postgres",
+    }
+    if value is None:
+        environment.pop(key, None)
+    else:
+        environment[key] = value
+    monkeypatch.setattr(
+        jobquest_db,
+        "connect",
+        lambda *_args, **_kwargs: pytest.fail("invalid values must fail closed"),
+    )
+
+    result = jobquest_db.database_health(environment)  # type: ignore[arg-type]
+
+    assert result["ok"] is False
+    assert set(result) <= {
+        "ok",
+        "database",
+        "user",
+        "server_version",
+        "schema_migrations",
+        "schema_version",
+        "persistence_mode",
+        "error",
+    }
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "not-a-postgres-dsn",
+        "postgresql://jobquest@127.0.0.1:5432/",
+        "postgresql://jobquest:secret@127.0.0.1:5432/jobquest_it_disposable",
+        "host=127.0.0.1 dbname=jobquest_it_disposable passfile=/tmp/other.pgpass",
+        "service=production",
+    ],
+)
+def test_database_health_rejects_invalid_or_credential_overriding_dsn(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dsn: str,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    monkeypatch.setattr(
+        jobquest_db,
+        "connect",
+        lambda *_args, **_kwargs: pytest.fail("invalid DSN must fail closed"),
+    )
+
+    result = jobquest_db.database_health(
+        {
+            "JOBQUEST_DATABASE_URL": dsn,
+            "PGPASSFILE": str(passfile),
+            "JOBQUEST_PERSISTENCE": "postgres",
+        }
+    )
+
+    assert result == {
+        "ok": False,
+        "persistence_mode": "postgres",
+        "error": {"code": "DATABASE_HEALTH_FAILED"},
+    }
+    assert "secret" not in str(result)
+
+
+class _HealthCursor:
+    def __init__(self, connection: "_ReadOnlyHealthConnection") -> None:
+        self.connection = connection
+        self.row = None
+
+    def execute(self, sql: str, params=()) -> None:
+        normalized = " ".join(sql.split())
+        self.connection.statements.append(normalized)
+        if normalized == "SELECT version(), current_database(), current_user":
+            self.row = ("PostgreSQL 17.12", "jobquest_it_disposable", "jobquest")
+        elif "to_regclass('public.schema_migrations')" in normalized:
+            self.row = (True,)
+        elif normalized.startswith("SELECT version FROM schema_migrations"):
+            self.row = ("0010",)
+        else:
+            raise AssertionError(f"unexpected health SQL: {normalized}")
+
+    def fetchone(self):
+        return self.row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return None
+
+
+class _ReadOnlyHealthConnection:
+    def __init__(self) -> None:
+        self.read_only = False
+        self.closed = False
+        self.commits = 0
+        self.statements: list[str] = []
+
+    def cursor(self) -> _HealthCursor:
+        if not self.read_only:
+            raise AssertionError("health query must run in a read-only transaction")
+        return _HealthCursor(self)
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_database_health_executes_existing_health_check_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    connection = _ReadOnlyHealthConnection()
+    monkeypatch.setattr(jobquest_db, "connect", lambda _settings: connection)
+
+    result = jobquest_db.database_health(
+        {
+            "JOBQUEST_DATABASE_URL": (
+                "postgresql://jobquest@127.0.0.1:5432/jobquest_it_disposable"
+            ),
+            "PGPASSFILE": str(passfile),
+        }
+    )
+
+    assert result == {
+        "ok": True,
+        "database": "jobquest_it_disposable",
+        "user": "jobquest",
+        "server_version": "PostgreSQL 17.12",
+        "schema_migrations": True,
+        "schema_version": "0010",
+        "persistence_mode": "postgres",
+    }
+    assert connection.statements
+    assert all(statement.startswith("SELECT ") for statement in connection.statements)
+    assert connection.commits == 1
+    assert connection.closed is True
+
+
+class _HealthConnection:
+    def __init__(self) -> None:
+        self.read_only = False
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_database_health_failure_is_sanitized_and_connection_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from scripts import jobquest_db
+
+    passfile = tmp_path / "disposable.pgpass"
+    passfile.touch()
+    connection = _HealthConnection()
+    monkeypatch.setattr(jobquest_db, "connect", lambda _settings: connection)
+
+    def fail_health_check(_connection):
+        raise RuntimeError("postgresql://user:secret@example/db")
+
+    monkeypatch.setattr(jobquest_db, "health_check", fail_health_check)
+    result = jobquest_db.database_health(
+        {
+            "JOBQUEST_DATABASE_URL": "postgresql://jobquest@127.0.0.1:5432/jq",
+            "PGPASSFILE": str(passfile),
+        }
+    )
+
+    assert result == {
+        "ok": False,
+        "persistence_mode": "postgres",
+        "error": {"code": "DATABASE_HEALTH_FAILED"},
+    }
+    assert connection.closed is True
+    assert "postgresql://" not in str(result)
+    assert "user:***" not in str(result)
+    assert "example/db" not in str(result)
+    assert "secret" not in str(result)
 
 
 def test_commit_and_rollback_require_connection_methods() -> None:

@@ -7,7 +7,7 @@ Authoritative sources, in order:
 1. Implementation: `scripts/assessment_workflow.py`, `scripts/assessment_repository.py`, `scripts/screening.py`, `scripts/evaluation.py`, `scripts/pipeline.py`, `scripts/jobquest_db.py`, `scripts/migrate.py`, `scripts/jobquest_cli.py`, `plugins/hermes/tools.py`, `plugins/hermes/schemas.py`, and the migrations under `migrations/`.
 2. Tests: `tests/test_commit5_*.py`, `tests/test_completion_authority_offline.py`, `tests/test_assessment_postgres_integration.py`, `tests/test_assessment_work_items_postgres_integration.py`, and `tests/test_jobquest_postgres_integration.py`.
 3. Commit 5 records: `docs/commit5_defect_report.md` and `docs/commit5_traceability_matrix.md`.
-4. Design/history: `docs/jobquest-v1-implementation-plan.md` (historical design; its `1,138` legacy count is a design reference, not verified data) and `docs/jobquest-v1-implementation-status.md` (historical closure evidence).
+4. Design/history: `docs/jobquest-v1-implementation-plan.md` (historical design; its `1,138` legacy count is a design reference, not verified data) and the historical status matrix (a superseded snapshot retained locally, not part of this publication).
 
 Where this guide and code disagree, code wins; the guide should be corrected. This guide describes only behaviour that is implemented and tested. It does not describe planned work, proposed corrections, or historical ingestion as completed.
 
@@ -53,34 +53,44 @@ JobQuest distinguishes several views. They must not be conflated:
 
 In the synthetic deduplication fixture, four raw records produce two URL-unique opportunities, one duplicate raw record, and one unresolved identity. Preparation creates two L2 work items and one identity work item (three work items total). The duplicate L2 work item carries both raw IDs; the identity item carries the ambiguous raw and its candidate opportunity IDs. Submitting terminal assessments for the two L2 opportunities leaves one remaining assessment (the unresolved identity) and blocks finalization. The test asserts this exact account and that no L2 work item silently absorbs the identity raw.
 
-Duplicate raw records must not create separate opportunities or separate L2 assessments. They also must not be deleted: the duplicate work item retains both raw IDs, and the run reconciliation keeps the duplicate count. An ambiguous raw must not be assigned to a candidate by fuzzy title/company/location; it remains an explicit identity item. A missing company is a separate defect (D2), not a deduplication bypass: the current implementation treats it as scope-fatal rather than assessable insufficient information. That defect is documented and not fixed in Commit 6.
+Duplicate raw records must not create separate opportunities or separate L2 assessments. They also must not be deleted: the duplicate work item retains both raw IDs, and the run reconciliation keeps the duplicate count. An ambiguous raw must not be assigned to a candidate by fuzzy title/company/location; it remains an explicit identity item. A missing company is an assessment consideration, not a deduplication bypass. When title, URL and identity evidence are resolvable, missing company is assessable (suitable, not suitable, or insufficient information with `missing_information`); when the missing company is part of an unresolved identity, it remains an explicit `IDENTITY_RECONCILIATION` item; missing title or a malformed listing remains invalid scope. Commit7 covers these cases; see 1.5 and 8.1.
 
 ### 1.3 No caps, top-N filtering, relevance shortcuts, or early stopping may bypass assessment
 
 Discovery may have source-specific limits, transport batching, pagination, and provider quotas. Those are not assessment scope. The assessment workflow does not apply a top-N or relevance cutoff to the prepared scope. If an operator attempts to submit only a subset of opportunities, the submission is out of scope; if the raw batch is incomplete, scope validation rejects it. If the full scope is prepared but not all work is submitted, the run remains `Partial` and finalization is rejected. A cap or shortcut that would remove a unique opportunity from the assessment must therefore be surfaced as an explicit scope/reconciliation decision or refused; it cannot be silent.
 
-The completion gate enforces this: a run cannot be `Completed` while any non-protected scope opportunity lacks an assessed L2 work item, any retained opportunity lacks its preliminary/final work, any work is pending/retryable/failed/blocked, or any identity remains unresolved. The `remaining_assessments` count and the work-item list are separate fields; D1 documents a reporting inconsistency where an unresolved identity contributes to the count but not to `remaining_assessment_opportunity_ids`. That defect is open and is not concealed by treating the count alone as the completion gate. The authoritative completion gate uses work items, reconciliation, and committed-row readback, not just the opportunity-ID list.
+The completion gate enforces this: a run cannot be `Completed` while any non-protected scope opportunity lacks an assessed L2 work item, any retained opportunity lacks its preliminary/final work, any work is pending/retryable/failed/blocked, or any identity remains unresolved. The status exposes unresolved provisional/work-item IDs in `remaining_assessment_opportunity_ids` and includes `identity_reconciliation:<id>` in `required_submission_ids`; `remaining_assessments` equals the length of that list. The original D1 count/list mismatch is fixed; the completion gate still uses work items, reconciliation, and committed-row readback, not just the opportunity-ID list.
 
-### 1.4 D1: remaining assessment count versus opportunity-ID reporting
+### 1.4 D1: identity visibility and required submission IDs
 
-Known defect D1: `assessment_status` can report `counts.remaining_assessments == 1` while `counts.remaining_assessment_opportunity_ids == []` when the remaining work is an unresolved provisional identity reconciliation.
+D1 is resolved. The original defect was that `assessment_status` could report `counts.remaining_assessments == 1` while `counts.remaining_assessment_opportunity_ids == []` when the remaining work was an unresolved provisional identity reconciliation, and `required_submission_ids` omitted `IDENTITY_RECONCILIATION` items. The implementation now includes unresolved provisional/work-item IDs in `remaining_assessment_opportunity_ids`, sets `remaining_assessments` to that list length, and includes `identity_reconciliation:<opportunity_id>` in `required_submission_ids` for unresolved identity work items. `remaining_work_items` continues to include every non-assessed item.
 
-The implementation computes:
+The commit7 regression `tests/test_commit7_d1_d2_offline.py::test_d1_multiple_unresolved_identities_remain_visible_and_block_completion` prepares a scope with one resolved opportunity and two unresolved identities, submits the resolved opportunity, and asserts the two provisional IDs are returned, the remaining count is 2, the required submission IDs are exactly the two `identity_reconciliation:<id>` entries, and finalization is rejected for unresolved identity reconciliation. The original strict xfail was removed and replaced by this passing test; no xfail remains in the D1/D2 regression set. The completion gate still uses work items, reconciliation, and committed-row readback; the ID list is reporting/accounting, not a substitute for the gate.
 
-```text
-remaining_assessment_ids = scope opportunity IDs - terminal opportunity IDs
-remaining_assessments   = len(remaining_assessment_ids) + unresolved_identity_count
-```
+### 1.5 D2: missing company is assessable
 
-The opportunity-ID list is built only from scope opportunity IDs, so an unresolved identity adds to `remaining_assessments` but not to the list. `required_submission_ids` similarly excludes `IDENTITY_RECONCILIATION`. `remaining_work_items` does include the unresolved item because its status is not `ASSESSED`/`RESOLVED`.
+D2 is resolved. The original defect was that `prepare` rejected a raw listing with a missing company with `INVALID_SCOPE` / `"raw listing is missing company"` instead of treating it as assessable. Current behavior: a missing company is assessable when the title, URL and identity evidence are resolvable; it can produce `SUITABLE`, `NOT_SUITABLE`, or `INSUFFICIENT_INFORMATION` with explicit `missing_information`. If the missing company contributes to an unresolved identity, the raw remains an `IDENTITY_RECONCILIATION` item rather than becoming `INVALID_SCOPE`. Missing title or a malformed raw listing remains invalid scope.
 
-The reproduction is `tests/test_commit5_invariant_offline.py::test_reporting_defect_remaining_assessment_count_without_opportunity_ids`, a strict xfail. The test asserts the intended contract that the ID list is non-empty; it currently fails only at that assertion. The defect report preserves the reproduction and the proposed correction: include unresolved provisional opportunity IDs in the ID list, or add a distinct identity-reconciliation ID list and define the count from it, while keeping `remaining_work_items` aligned. That correction requires a production change and separate approval. Commit 6 documents it; it does not fix it. Do not present the current ID-list output as fully correct.
+Commit7 covers the outcome/provenance matrix: missing company with a URL/title and sufficient evidence is suitable (with the company preserved empty on the raw and persisted opportunity); a final not-suitable/barrier remains terminal; incomplete identity is unresolved, not invalid; a shared-URL duplicate pair preserves provenance and accounting; in-memory and PostgreSQL parity is covered; and a final insufficient-information evaluation preserves the missing items. The old non-strict xfail was replaced or expanded by these passing commit7 tests; no xfail remains.
 
-### 1.5 D2: missing company is scope-fatal
+### 1.6 Scope revision visibility for a completed single-scope run
 
-Known defect D2: `prepare` rejects a raw listing with a missing company with `INVALID_SCOPE` / `"raw listing is missing company"` instead of treating missing company as assessable insufficient information or as an explicit scoped work item with missing data.
+The completed four-opportunity run `jq-step2-20261224t131500z` has zero rows in `assessment_scope_revisions`. That is the current implementation's expected behavior for an original single scope: the table is an append-only continuation revision log written by `apply_scope_revision` for continuation scopes; the original prepared scope is stored in `run_reconciliations.metrics` (`scope_id`, raw/context fingerprints, unresolved/remaining counts) and the completion ledger. No completed assessment record was modified or recreated. If the roadmap requires a revision row for every original scope, that is a separate persistence enhancement; it is not applied to this completed run.
 
-The reproduction is `tests/test_commit5_dedup_provenance_offline.py::test_missing_company_is_assessable_instead_of_scope_fatal`, a non-strict xfail. The desired behavior is an explicit `INSUFFICIENT_INFORMATION` outcome or a scoped work item with `missing_information`; the current behavior is scope-fatal. The test uses `strict=False`, so the default suite reports it as xfailed but a future passing run would not flip the suite to failing. Commit 6 corrects the defect report and traceability matrix from “strict xfail” to “non-strict xfail” to match the test. The defect remains open and is not fixed in Commit 6.
+### 1.7 Closure work package 1 status
+
+| Point | Status | Evidence |
+|---|---|---|
+| 1. Preserve disposable PostgreSQL 0009 and completed run | Verified complete | The disposable PostgreSQL 0009 database reports 9 migrations/max `0009`; run `jq-step2-20261224t131500z` is Completed, ledger COMPLETE, 4 declared/4 terminal, 1 preserved + 3 newly assessed, 10/10 work items assessed, 3 current finalized detailed finals, 1 protection. Read-only checks only; no assessment records changed in this package. |
+| 2. D1 and D2 | Resolved and regression-tested | `tests/test_commit7_d1_d2_offline.py`: 10 passed. D1 now returns unresolved provisional IDs and `identity_reconciliation:<id>` required IDs; D2 treats missing company as assessable where identity can be resolved, while preserving unresolved/malformed handling. No D1/D2 xfail remains. |
+| 3. Scope revision visibility | Explained; schema unchanged | Zero revision rows is expected for this original single-scope run: `apply_scope_revision` writes continuation snapshots only. Original scope ID and raw/context fingerprints are in reconciliation metrics and completion evidence. No backfill/repair performed. |
+| 4. Discovery persistence, provenance, description quality, deduplication, identity | Tested offline/controlled; not re-discovered | Existing coverage: `test_commit5_dedup_provenance_offline.py::test_deduplication_provenance_and_ambiguous_identity_block_completion`, `test_assessment_scope_revision_offline.py::test_scope_raw_readback_returns_existing_rows_and_provenance_without_mutation`, `test_postgres_identity_no_url.py`, `tests/test_commit7_d1_d2_offline.py` missing-company and duplicate-provenance cases. No expanded discovery repeated. Live source discovery and new multi-source provenance were not exercised in this package. |
+| 5. L1/L2/contextual assessment, historical protection, finalization, status reconciliation | Verified by existing tests and read-only completed-run readback | L1/L2 invariant tests `tests/test_commit5_l1_l2_offline.py`; completion/protection/recovery tests `tests/test_completion_authority_offline.py`, `tests/test_commit5_failure_recovery_offline.py`, and PostgreSQL integration history (18 passed on separate disposable 0008 DB). Run 131500 status/ledger/readback complete; no resubmission. |
+| 6. Hermes plugin, 12 tools, DB config and CLI integration | Verified | `plugin.yaml` includes continuation in `provides_tools`; validate passes with private-core import warning; doctor: 12 tools/0 hooks. Database health identifies the existing disposable PostgreSQL target at schema 0009. CLI/plugin focused tests: 63 passed. |
+| 7. Documentation | Reconciled in current references; historical snapshots labeled | README, assessment guide, status note, runner, Commit 5 defect report/matrix, Commit 6 traceability addendum and development rules updated. Historical counts remain where explicitly marked as historical; current status points to the closure addendum. |
+| 8. Preserve unrelated work / no destructive actions | Verified | Existing dirty tree preserved; only the scoped code/test/docs paths were edited. No production migration, database reset/cleanup, staging, commit, push or gateway use. |
+
+
 
 ---
 
@@ -215,17 +225,17 @@ The completion ledger's schema constraints and the finalize gate both require ze
 
 ### 4.6 Database and migration prerequisites
 
-PostgreSQL is the operational persistence layer. The repository schema head is migration `0008` (`run_completion_ledger.sql`). The assessment work-item/result tables are added by `0005`, L2 DEFER evidence/L1 review columns by `0006`, provenance/scope/identity reconciliation columns by `0007`, and the append-only completion ledger by `0008`. Migration `0008` is insert-only for completion ledgers and does not mark existing runs complete.
+PostgreSQL is the operational persistence layer. The repository schema head is migration `0009`; migration `0008` added the append-only completion ledger and `0009` added append-only assessment scope revision/history and active-head tables. The assessment work-item/result tables are added by `0005`, L2 DEFER evidence/L1 review columns by `0006`, and provenance/scope/identity reconciliation columns by `0007`. A completed original single-scope run may have no `assessment_scope_revisions` rows: the original scope is retained in reconciliation metrics and the completion ledger; the revision tables record continuation scope revisions.
 
 Operational prerequisites:
 
-- A disposable/production PostgreSQL instance with migrations `0001`–`0008` applied and `migrate --check` reporting current schema/checksums.
+- A disposable PostgreSQL instance with migrations `0001`–`0009` applied and `migrate --check` reporting current schema/checksums.
 - A least-privilege application role with the required DML/sequence/trigger privileges for the assessment tables, but no superuser/bypass-RLS. The repository does not require an administrator connection.
 - A run checkpoint repository that can persist/read the prepared run checkpoint and finalization marker.
 - A run reconciliation/protection/completion ledger repository backed by PostgreSQL for operational use; JSON repositories are explicit offline/test mode, not the operational default.
 - A stable `JOBQUEST_DATA_DIR`/data directory for JSON offline mode, and explicit persistence selection. Do not mix JSON and PostgreSQL for the same run.
 - Backups before migrations or recovery; test restores into a disposable database; follow the approved recovery plan. Migration processes do not take the pipeline advisory lock; the runner takes one when it owns the connection. Never run two migration processes concurrently. Each migration runs in one transaction; a failed migration rolls back SQL and its `schema_migrations` record. `--check` verifies versions/checksums and reports missing/changed/extra versions; `--dry-run` only prints pending work.
-- The production snapshot recorded in the status document is at `0004`. The repository head is `0008`. Applying `0005`–`0008` is a production migration requiring separate approval, backup, and verification. This guide does not apply migrations or assume production is current.
+- The production snapshot recorded in the status document is at `0004`. The repository head is `0009`. Applying `0005`–`0009` is a production migration requiring separate approval, backup, and verification. This guide does not apply migrations or assume production is current.
 
 ---
 
@@ -330,7 +340,7 @@ A minimal valid prepare shape (synthetic, no live data) is:
 
 The submit shape includes the same full context plus `submissions`; each submission needs an in-scope `opportunity_id`, an `l2` object, and `correction_attempt` (0 or 1). For a retained opportunity, include `preliminary` and `final` evaluation objects; for a terminal L2 EXCLUDE/DEFER, `preliminary`/`final` may be null. The CLI/plugin reject missing full context before dispatching; a partial raw batch or out-of-scope opportunity is rejected.
 
-`assessment.status` returns the run status (`Partial`, `ReadyToFinalize`, or `Completed`), scope/raw/opportunity IDs, counts, terminal outcomes, work items, `required_submission_ids`, dimensions, reconciliation status, and `idempotent_replay` when replaying a completed run. `remaining_assessments` and `remaining_assessment_opportunity_ids` are separate; D1 documents the unresolved-identity discrepancy. Use `remaining_work_items`, `unresolved_identity_work_items`, and `work_items` together, not only the ID list, for operational decisions.
+`assessment.status` returns the run status (`Partial`, `ReadyToFinalize`, or `Completed`), scope/raw/opportunity IDs, counts, terminal outcomes, work items, `required_submission_ids`, dimensions, reconciliation status, and `idempotent_replay` when replaying a completed run. `remaining_assessments`, `remaining_assessment_opportunity_ids`, and `required_submission_ids` include unresolved identity IDs (`identity_reconciliation:<id>`). Use `remaining_work_items`, `unresolved_identity_work_items`, and `work_items` together, not only the ID list, for operational decisions.
 
 ### 6.2 Safe batching and checkpoint/resume
 
@@ -366,7 +376,7 @@ Apply only after backup/approval:
 uv run --locked python -m scripts.migrate
 ```
 
-The repository head is `0008`; `0005`–`0008` add assessment work items/results, L2 DEFER evidence/L1 review, scope/provenance/identity reconciliation, and the completion ledger. `0002`–`0008` have no down files; `0001` has a destructive down file that drops schema objects and is not routine. `--downgrade` requires a matching `<version>_down.sql`, is destructive, and is unavailable for versions without one. Prefer forward fixes/approved restores. The production snapshot recorded in the status document is at `0004`; applying `0005`–`0008` requires separate approval, backup, and verification.
+The repository head is `0009`; `0005`–`0009` add assessment work items/results, L2 DEFER evidence/L1 review, scope/provenance/identity reconciliation, the completion ledger, and append-only scope revision/history tables. `0002`–`0009` have no down files; `0001` has a destructive down file that drops schema objects and is not routine. `--downgrade` requires a matching `<version>_down.sql`, is destructive, and is unavailable for versions without one. Prefer forward fixes/approved restores. The production snapshot recorded in the status document is at `0004`; applying `0005`–`0009` requires separate approval, backup, and verification.
 
 Connectivity/schema check example (read-only; uses the application role and pgpass):
 
@@ -384,7 +394,7 @@ finally:
 PY
 ```
 
-Expected when the database is current: `schema_version: "0008"`, `schema_migrations: true`, and a healthy `ok: true` result. If it reports an older version, apply the approved migrations before treating the installation as operational. The check does not exercise repository/ledger writes or a full pipeline.
+Expected when the database is current: `schema_version: "0009"`, `schema_migrations: true`, and a healthy `ok: true` result. If it reports an older version, apply the approved migrations before treating the installation as operational. The check does not exercise repository/ledger writes or a full pipeline.
 
 ---
 
@@ -407,13 +417,13 @@ The full workflow completion is a higher-level construct: it requires the assess
 
 ### 7.2 PostgreSQL as the operational persistence layer
 
-PostgreSQL is authoritative for operational persistence. The runtime uses `PostgresOpportunityRepository`, `PostgresRunCheckpointRepository`, and `PostgresLLMCallLedger` with one owned connection; missing database configuration fails closed. JSON/in-memory repositories and `JsonLLMCallLedger` are explicit offline/test mode under `JOBQUEST_PERSISTENCE=json` and a stable `JOBQUEST_DATA_DIR`; they are not the operational default. The assessment repository persists work items, canonical results (with supersession/current flags), protections, reconciliations, and the append-only completion ledger. The ledger/checkpoint/protection/reconciliation rows are read back after finalization. The applied schema includes `0005`–`0008`; the production snapshot is recorded at `0004`, so applying `0005`–`0008` is a separate production migration.
+PostgreSQL is authoritative for operational persistence. The runtime uses `PostgresOpportunityRepository`, `PostgresRunCheckpointRepository`, and `PostgresLLMCallLedger` with one owned connection; missing database configuration fails closed. JSON/in-memory repositories and `JsonLLMCallLedger` are explicit offline/test mode under `JOBQUEST_PERSISTENCE=json` and a stable `JOBQUEST_DATA_DIR`; they are not the operational default. The assessment repository persists work items, canonical results (with supersession/current flags), protections, reconciliations, and the append-only completion ledger. The ledger/checkpoint/protection/reconciliation rows are read back after finalization. The disposable database used for this package is schema `0009`; migration `0009` adds scope revision history/head tables. An original single-scope run may have zero rows there; its original scope/fingerprints are recorded in reconciliation metrics and the ledger. The production snapshot is recorded at `0004`; applying `0005`–`0009` is a separate production migration.
 
 ### 7.3 Google Sheets base Tracker 22 / Run History 20 compatibility
 
 The external tracker remains compatible with the base Google Sheets schemas: `Tracker` 22 columns and `Run History` 20 columns. The implementation also supports additive v2 32/24 schemas for new or explicitly approved workbooks; v2 adds authoritative screening/recommendation/evaluation fields and Run History columns 23–24 (`Screening Counts`, `Recommendation Counts`). Base columns 1–22/1–20 are preserved; v2 is additive, not a replacement of the base workbook without approval. The optional Gmail attachment projects pipeline v2 rows into the base 22-column Tracker schema; v2 assessment fields remain pipeline-internal.
 
-A scoped Run History row is forced to `Partial` when the report claims an assessment scope is not complete; `build_run_row` with `assessment_scope: True` and `run_status: Completed` produces `Partial`. An unscoped clean run may be `Completed` for the pipeline/reporting run. This prevents a reporting/synchronization row from promoting an incomplete assessment scope. The Commit 5 test `test_base_tracker_is_22_columns_and_run_history_is_20` verifies the base widths and the scoped-row force; the v2 headers/widths are covered by reporting tests. See the skill's `references/reporting.md` and `docs/jobquest-v1-implementation-status.md` for the full schema/field-ownership/sentinel rules.
+A scoped Run History row is forced to `Partial` when the report claims an assessment scope is not complete; `build_run_row` with `assessment_scope: True` and `run_status: Completed` produces `Partial`. An unscoped clean run may be `Completed` for the pipeline/reporting run. This prevents a reporting/synchronization row from promoting an incomplete assessment scope. The Commit 5 test `test_base_tracker_is_22_columns_and_run_history_is_20` verifies the base widths and the scoped-row force; the v2 headers/widths are covered by reporting tests. See the skill's `references/reporting.md` for the full schema/field-ownership/sentinel rules; the historical status matrix is a superseded snapshot retained locally, not part of this publication.
 
 ### 7.4 Gmail safeguards and operational boundaries
 
@@ -431,29 +441,29 @@ Live Gmail sending/caps/reconciliation and live attachment delivery remain unver
 
 ### 7.5 Existing operational boundaries
 
-This guide does not authorize production migrations, historical ingestion, live discovery/model calls, live Sheets writes, live Gmail sends, or production data changes. The prior closure used synthetic fixtures/fakes for assessment workflows and disposable PostgreSQL databases; live bounded C8 evidence is separate and recorded in the status document. The full 1,108 submission test is opt-in and not executed. D1/D2 are open defects. The active Hermes gateway's loaded-tool state remains unverified/stale in the prior evidence; the plugin source/manifest and doctor report 10 tools, but a restarted/clean gateway must be revalidated before relying on loaded-tool registration.
+This guide does not authorize production migrations, historical ingestion, live discovery/model calls, live Sheets writes, live Gmail sends, or production data changes. The prior closure used synthetic fixtures/fakes for assessment workflows and disposable PostgreSQL databases; live bounded C8 evidence is separate and recorded in the status document. The full 1,108 submission test is opt-in and not executed. D1/D2 are resolved in Commit 7: the commit7 regression suite passes 10, the old xfails are gone, and production fixes cover identity IDs/required submission IDs and assessable missing company. The active Hermes gateway's loaded-tool state remains unverified/stale in the prior evidence; the plugin source/manifest and doctor report 12 tools/0 hooks with a documented private-core import warning, but a restarted/clean gateway must be revalidated before relying on loaded-tool registration.
 
 ---
 
 ## 8. Known defects and limitations
 
-### 8.1 Documented defects (not fixed)
+### 8.1 Documented defects (resolved)
 
-| ID | Defect | Evidence | Status |
+| ID | Original defect | Current regression evidence | Status |
 |---|---|---|---|
-| D1 | `remaining_assessments` is 1 while `remaining_assessment_opportunity_ids` is empty when remaining work is an unresolved provisional identity; `required_submission_ids` also omits identity items. | `tests/test_commit5_invariant_offline.py::test_reporting_defect_remaining_assessment_count_without_opportunity_ids` (strict xfail, reproduced with `--runxfail`); mixed-scope test asserts `remaining_work_items` equals identity item count. | Open; production correction requires separate approval. Not fixed in Commit 6. |
-| D2 | Missing company makes `prepare` return `INVALID_SCOPE` / `"raw listing is missing company"` instead of an assessable `INSUFFICIENT_INFORMATION` outcome or explicit scoped work item. | `tests/test_commit5_dedup_provenance_offline.py::test_missing_company_is_assessable_instead_of_scope_fatal` (non-strict xfail; test uses `strict=False`). | Open; production correction requires separate approval. Not fixed in Commit 6. Commit 6 corrects the defect report/matrix wording from “strict” to “non-strict” for D2. |
+| D1 | `remaining_assessments` was 1 while `remaining_assessment_opportunity_ids` was empty for an unresolved provisional identity; `required_submission_ids` omitted identity items. | `tests/test_commit7_d1_d2_offline.py::test_d1_multiple_unresolved_identities_remain_visible_and_block_completion`; production status now includes provisional IDs and `identity_reconciliation:<id>` required IDs. | Resolved; old strict xfail removed and replaced by a passing test. |
+| D2 | Missing company made `prepare` return `INVALID_SCOPE` / `"raw listing is missing company"` instead of an assessable insufficient-information outcome or explicit scoped work item. | `tests/test_commit7_d1_d2_offline.py` covers missing-company suitable, not-suitable, unresolved identity, duplicate provenance, in-memory parity, and final insufficient; the old test still passes. | Resolved; old non-strict xfail replaced/expanded by passing tests. |
 
-D1 and D2 are reported as they are. Do not present the current ID-list output or the missing-company scope rejection as fixed or fully correct. The full 1,108 submission test is opt-in and has not been executed; its synthetic payloads are not a live evaluation or historical ingestion.
+D1 and D2 are resolved. Do not present the original xfail reproductions as current behavior; the commit7 regression suite is the current contract. The full 1,108 submission test is opt-in and has not been executed; its synthetic payloads are not a live evaluation or historical ingestion.
 
 ### 8.2 Other limitations
 
 - The 30 + 1,108 procedure is synthetic; the plan's `1,138` legacy count is a design reference, not verified historical data; the 30 Tracker rows are a separate reporting population. No historical ingestion/rediscovery was performed.
 - Full-scope live pipeline/recovery, live LLM/provider/URL/research behavior, live Sheets writes/read-back, live Gmail sending/caps/reconciliation, and live uncertain external operations remain unverified. The bounded C8 live workflow is separate historical evidence.
-- Production migrations are recorded at `0004`; the repository head is `0008`. Applying `0005`–`0008` is a separate production migration requiring approval/backup/verification. The connectivity check must be rerun after any migration.
-- The active Hermes gateway's loaded-tool state is stale/unverified in the prior evidence; the plugin registers 10 tools and doctor reports 10/0 hooks with `JOBQUEST_PLUGIN_ROOT`, but a clean/restarted gateway must be revalidated.
+- Production migrations are recorded at `0004`; the repository head is `0009`. Applying `0005`–`0009` is a separate production migration requiring approval/backup/verification. The connectivity check must be rerun after any migration.
+- The active Hermes gateway's loaded-tool state is stale/unverified in the prior evidence; the plugin registers 12 tools and doctor reports 12/0 hooks with `JOBQUEST_PLUGIN_ROOT` and a documented private-core import warning, but a clean/restarted gateway must be revalidated.
 - The full 1,108 opt-in test has not been run; default validation includes preparation/protection and the 30 + 5 workflow. A green default suite does not prove full 1,108 submission or historical ingestion.
-- The status document is a historical snapshot and still records older counts (`852/13`, 7 tools, `0004`); the runner's 2026-12-18 installation evidence also showed seven tools before the later assessment tools. These are superseded by Commit 6 current evidence (`904/21/2`, 10 tools, `0008` head). Treat the new guide and the final validation output as current; historical rows remain labeled as such.
+- The status document is a historical snapshot and still records older counts (`852/13`, 7 tools, `0004`); the runner's 2026-12-18 installation evidence also showed seven tools before the later assessment tools. These are superseded by the current closure (`1099 passed, 28 skipped` in both offline configurations; 12 tools; `0009` head; D1/D2 resolved with commit7 tests). Treat the new guide and the final validation output as current; historical rows remain labeled as such.
 
 ---
 
@@ -461,16 +471,16 @@ D1 and D2 are reported as they are. Do not present the current ID-list output or
 
 | Requirement | This guide section | Primary implementation/tests | Evidence status |
 |---|---|---|---|
-| 1. Core invariant: every unique opportunity individually assessed; dedup preserves provenance; no silent caps/top-N/relevance/early stop | §1.1–§1.5 | `scripts/assessment_workflow.py`, `scripts/screening.py`, `tests/test_commit5_invariant_offline.py`, `tests/test_commit5_dedup_provenance_offline.py` | Implemented/tested offline; D1/D2 open; PG protected+new readback/idempotency tested. |
+| 1. Core invariant: every unique opportunity individually assessed; dedup preserves provenance; no silent caps/top-N/relevance/early stop | §1.1–§1.6 | `scripts/assessment_workflow.py`, `scripts/screening.py`, `tests/test_commit5_invariant_offline.py`, `tests/test_commit5_dedup_provenance_offline.py`, `tests/test_commit7_d1_d2_offline.py` | Implemented/tested offline; D1/D2 resolved with commit7; PG protected+new readback/idempotency tested. |
 | 2. Canonical outcomes: Suitable/Not Suitable/Insufficient Information; terminal vs pending/failed/blocked/unresolved | §2.1–§2.3 | `scripts/screening.py::derive_final_decision`, `migrations/0005` constraints, `tests/test_commit5_l1_l2_offline.py`, `tests/test_commit5_invariant_offline.py` | Implemented/tested offline; PG integration. |
 | 3. L1 validation not terminal exclusion; L2 EXCLUDE/DEFER; RETAIN detailed final; evidence/retry | §3.1–§3.5 | `scripts/screening.py::evaluate_l1/validate_l2_payload/derive_final_decision`, `scripts/pipeline.py` RETAIN path, `tests/test_commit5_l1_l2_offline.py` | Implemented/tested offline; live model behavior not verified. |
-| 4. Completion: finalize is authorized path; deterministic gates; scope completeness/reconciliation/readback/idempotency; cannot complete with unresolved work | §4.1–§4.6 | `scripts/assessment_workflow.py::finalize_assessment/assessment_status/protect_historical_assessments`, `migrations/0008`, `tests/test_completion_authority_offline.py`, `tests/test_commit5_authority_dimensions_offline.py`, `tests/test_commit5_failure_recovery_offline.py`, PG integration | Implemented/tested offline and disposable PostgreSQL; full 1,108 opt-in not executed. |
+| 4. Completion: finalize is authorized path; deterministic gates; scope completeness/reconciliation/readback/idempotency; cannot complete with unresolved work | §4.1–§4.6 | `scripts/assessment_workflow.py::finalize_assessment/assessment_status/protect_historical_assessments`, `migrations/0009`, `tests/test_completion_authority_offline.py`, `tests/test_commit5_authority_dimensions_offline.py`, `tests/test_commit5_failure_recovery_offline.py`, PG integration | Implemented/tested offline and disposable PostgreSQL; full 1,108 opt-in not executed. |
 | 5. Historical 30 + 1,108: matching/protection, no reassessment/rediscovery, dedup views | §5.1–§5.5 | `tests/test_commit5_invariant_offline.py` (30+1,108 preparation, 30+5 workflow, opt-in full), `tests/test_commit5_dedup_provenance_offline.py`, `scripts/assessment_workflow.py::protect_historical_assessments` | Preparation/protection and 30+5 tested; full 1,108 opt-in not executed; synthetic, not verified historical export. |
 | 6. Operational execution/recovery: prepare/submit/finalize/status; batching/checkpoint/resume; partial/failed/completed; DB/migrations | §6.1–§6.4 | `scripts/jobquest_cli.py`, `plugins/hermes/tools.py`, `scripts/migrate.py`, `scripts/jobquest_db.py`, `tests/test_commit5_plugin_cli_reporting_offline.py`, `tests/test_commit5_failure_recovery_offline.py` | Implemented/tested offline; CLI/plugin smoke; DB/migration checks; live production migration not performed here. |
 | 7. Independent dimensions; PostgreSQL; Sheets 22/20 + v2 32/24; Gmail safeguards/boundaries | §7.1–§7.5 | `scripts/assessment_workflow.py` dimensions, `scripts/reporting.py`, `scripts/jobquest_sheets.py`, `scripts/gmail*.py`, `tests/test_commit5_authority_dimensions_offline.py`, `tests/test_commit5_plugin_cli_reporting_offline.py` | Implemented/tested offline/base schemas; live Gmail/Sheets writes not verified here. |
-| 8. D1/D2 and opt-in full 1,108 not executed; not fixed | §1.4–§1.5, §5.5, §8 | `docs/commit5_defect_report.md`, `docs/commit5_traceability_matrix.md`, tests named above | Open defects; opt-in test skipped by default and not executed. |
+| 8. D1/D2 resolved by commit7; opt-in full 1,108 not executed | §1.4–§1.6, §5.5, §8 | `docs/commit5_defect_report.md`, `docs/commit5_traceability_matrix.md`, `tests/test_commit7_d1_d2_offline.py` | Resolved; opt-in test skipped by default and not executed. |
 
-Changed-file/purpose list and validation results are in `docs/commit6_traceability_matrix.md`. The commit has not been staged or committed; this is documentation-only and ready for review.
+Changed-file/purpose list and historical validation results are in `docs/commit6_traceability_matrix.md`. Commit 6 was documentation-only; the Commit 7 D1/D2 closure changes production and tests, remains uncommitted, and has not been staged, committed, or pushed.
 
 ---
 
@@ -479,32 +489,32 @@ Changed-file/purpose list and validation results are in `docs/commit6_traceabili
 - Implementation: `scripts/assessment_workflow.py`, `scripts/assessment_repository.py`, `scripts/screening.py`, `scripts/evaluation.py`, `scripts/pipeline.py`, `scripts/jobquest_cli.py`, `scripts/jobquest_db.py`, `scripts/migrate.py`, `plugins/hermes/tools.py`, `plugins/hermes/schemas.py`.
 - Migrations: `migrations/0005_complete_assessment_work_items_and_results.sql`, `0006_l2_defer_evidence_and_l1_review.sql`, `0007_assessment_reconciliation_scope.sql`, `0008_run_completion_ledger.sql`.
 - Commit 5: `docs/commit5_defect_report.md`, `docs/commit5_traceability_matrix.md`.
-- Status: `docs/jobquest-v1-implementation-status.md`; plan: `docs/jobquest-v1-implementation-plan.md` (historical design reference).
+- Status: current closure reference at `reports/JobQuest_Final_20_Point_Closure_Reference_20261226.md`; the historical status matrix is a superseded snapshot retained locally, not part of this publication. Plan: `docs/jobquest-v1-implementation-plan.md` (historical design reference).
 - Skill: `.agents/skills/jobquest/SKILL.md` and `.agents/skills/jobquest/references/reporting.md` for Sheets/Gmail/reporting procedures.
 
 Practical checks (documentation-only; do not run opt-in full 1,108 without authorization):
 
 ```bash
-# Focused Commit 5 regression suite (includes opt-in skip and D1/D2 xfails)
+# Focused Commit 5 regression suite (D1/D2 are covered by passing Commit 7 tests; no xfails remain)
 .venv/bin/pytest -q tests/test_commit5_*.py
 
 # Full suite, default active HERMES_HOME (PostgreSQL integration DSNs unset)
 .venv/bin/pytest -q
 
 # Full suite, isolated HERMES_HOME
-HERMES_HOME=$(mktemp -d /tmp/jobquest-isolated-XXXXXX) .venv/bin/pytest -q
+HERMES_HOME=$(mktemp -d) .venv/bin/pytest -q
 
 # PostgreSQL integration against the disposable Commit 4/0008 database.
 # Export the existing disposable-DB pgpass; do not put the password in the command.
-PGPASSFILE=/home/pranav/.config/jobquest/commit4-test.pgpass \
-JOBQUEST_IT_DATABASE_URL='postgresql://jobquest@127.0.0.1:5432/jobquest_it_commit4_20261219t130500z' \
+PGPASSFILE="${PGPASSFILE:-$PWD/.pgpass}" \
+JOBQUEST_IT_DATABASE_URL='postgresql://jobquest@127.0.0.1:5432/jobquest_it_historical_0008' \
   .venv/bin/pytest -q tests/test_assessment_postgres_integration.py \
                     tests/test_assessment_work_items_postgres_integration.py \
                     tests/test_jobquest_postgres_integration.py
 
-# Plugin validation/doctor (10 tools)
+# Plugin validation/doctor (12 tools; validation retains a private-core compatibility warning)
 hermes plugins validate plugins/hermes
-JOBQUEST_PLUGIN_ROOT=/home/pranav/Den/JobQuest hermes plugins doctor plugins/hermes
+JOBQUEST_PLUGIN_ROOT="$PWD" hermes plugins doctor plugins/hermes
 
 # Static checks
 python -m compileall -q scripts plugins tests

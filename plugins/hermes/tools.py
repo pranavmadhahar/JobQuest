@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -57,9 +58,82 @@ def _run_cli(operation: str, payload: dict) -> dict:
     }
 
     try:
+        # Hermes runtime module; intentionally not resolvable by the JobQuest project type checker.
+        from agent.session_client_env import bound_client_env  # pyright: ignore[reportMissingImports]
+    except ImportError:
+        return {
+            "ok": False,
+            "error": {
+                "code": "SESSION_ENVIRONMENT_INVALID",
+                "message": (
+                    "JobQuest bridge cannot import the Hermes session client "
+                    "environment; refusing to run without explicit session-bound "
+                    "database settings"
+                ),
+            },
+        }
+
+    session_environment = bound_client_env()
+    if not isinstance(session_environment, dict):
+        return {
+            "ok": False,
+            "error": {
+                "code": "SESSION_ENVIRONMENT_INVALID",
+                "message": (
+                    "JobQuest bridge received an invalid Hermes session "
+                    "environment; refusing to run without explicit session-bound "
+                    "database settings"
+                ),
+            },
+        }
+
+    database_url = session_environment.get("JOBQUEST_DATABASE_URL")
+    pgpassfile = session_environment.get("JOBQUEST_PG_FILE")
+    if not isinstance(database_url, str) or not database_url.strip():
+        return {
+            "ok": False,
+            "error": {
+                "code": "SESSION_ENVIRONMENT_INVALID",
+                "message": (
+                    "JobQuest bridge missing or invalid session-bound setting: "
+                    "JOBQUEST_DATABASE_URL; refusing to run without explicit "
+                    "environment"
+                ),
+            },
+        }
+    if not isinstance(pgpassfile, str) or not pgpassfile.strip():
+        return {
+            "ok": False,
+            "error": {
+                "code": "SESSION_ENVIRONMENT_INVALID",
+                "message": (
+                    "JobQuest bridge missing or invalid session-bound setting: "
+                    "JOBQUEST_PG_FILE; refusing to run without explicit environment"
+                ),
+            },
+        }
+    if not os.path.isabs(pgpassfile) or not os.path.isfile(pgpassfile) or not os.access(pgpassfile, os.R_OK):
+        return {
+            "ok": False,
+            "error": {
+                "code": "SESSION_ENVIRONMENT_INVALID",
+                "message": (
+                    "JobQuest bridge requires JOBQUEST_PG_FILE to name an absolute, "
+                    "readable regular file; refusing to run"
+                ),
+            },
+        }
+
+    cli_environment = os.environ.copy()
+    cli_environment["JOBQUEST_DATABASE_URL"] = database_url
+    cli_environment["PGPASSFILE"] = pgpassfile
+    cli_environment.pop("JOBQUEST_PG_FILE", None)
+
+    try:
         completed = subprocess.run(
             CLI_COMMAND,
             cwd=PROJECT_ROOT,
+            env=cli_environment,
             input=json.dumps(request),
             capture_output=True,
             text=True,
@@ -508,6 +582,45 @@ def build_handlers(state):
                 "An unexpected error occurred while submitting assessments."
             )
 
+    def jobquest_submit_continuation_assessment(args: dict, **kwargs) -> str:
+        """Submit L2 results against an approved continuation scope revision.
+
+        The continuation path never calls run_pipeline, never upserts raw
+        listings, never resolves identities and never evaluates L1.
+        """
+
+        try:
+            required = (
+                "run_id",
+                "expected_scope_id",
+                "expected_context_fingerprint",
+                "expected_raw_listing_ids",
+                "expected_opportunity_ids",
+                "expected_l1_ids",
+                "candidate",
+                "preferences",
+                "manifest",
+                "submissions",
+            )
+            missing = [key for key in required if key not in args]
+            if missing:
+                return _error(
+                    "Missing required continuation submission fields: "
+                    + ", ".join(missing),
+                    "INVALID_ARGUMENT",
+                )
+            cli_response = _run_cli(
+                "assessment.submit_continuation",
+                args,
+            )
+            return _assessment_response(
+                "jobquest_submit_continuation_assessment", cli_response
+            )
+        except Exception:
+            return _error(
+                "An unexpected error occurred while submitting continuation assessments."
+            )
+
     def jobquest_assessment_status(args: dict, **kwargs) -> str:
         """Read durable assessment scope and work status without writes."""
 
@@ -526,6 +639,57 @@ def build_handlers(state):
                 "An unexpected error occurred while reading assessment status."
             )
 
+    def jobquest_database_health(args: dict, **kwargs) -> str:
+        """Read-only PostgreSQL health and identity through the CLI bridge."""
+
+        try:
+            if not isinstance(args, dict) or args:
+                return json.dumps({"ok": False})
+            cli_response = _run_cli("database.health", {})
+            result = cli_response.get("result", cli_response)
+            if not isinstance(result, dict):
+                return json.dumps({
+                    "ok": False,
+                    "error": {"code": "DATABASE_HEALTH_FAILED"},
+                })
+            allowed = {
+                "ok",
+                "database",
+                "user",
+                "server_version",
+                "schema_migrations",
+                "schema_version",
+                "persistence_mode",
+            }
+            sanitized = {
+                key: value for key, value in result.items() if key in allowed
+            }
+            if sanitized.get("ok") is not True:
+                error_code = "DATABASE_HEALTH_FAILED"
+                for response in (cli_response, result):
+                    error = response.get("error")
+                    code = error.get("code") if isinstance(error, dict) else None
+                    if isinstance(code, str) and re.fullmatch(
+                        r"[A-Z][A-Z0-9_]{0,63}", code
+                    ):
+                        error_code = code
+                        break
+                sanitized = {
+                    "ok": False,
+                    "error": {"code": error_code},
+                    **{
+                        key: value
+                        for key, value in sanitized.items()
+                        if key == "persistence_mode"
+                    },
+                }
+            return json.dumps(sanitized, ensure_ascii=False)
+        except Exception:
+            return json.dumps({
+                "ok": False,
+                "error": {"code": "DATABASE_HEALTH_FAILED"},
+            })
+
     def jobquest_protect_historical_assessments(args: dict, **kwargs) -> str:
         """Explicitly preserve valid terminal results predating a prepared scope."""
 
@@ -538,15 +702,68 @@ def build_handlers(state):
             return _error("An unexpected error occurred while protecting historical assessments.")
 
     def jobquest_finalize_assessment(args: dict, **kwargs) -> str:
-        """Run the deterministic completion gate after all submissions reconcile."""
+        """Finalize assessment, then synchronize persisted rows to Sheets."""
 
         try:
             if not args.get("run_id"):
                 return _error("run_id is required.", "INVALID_ARGUMENT")
             cli_response = _run_cli("assessment.finalize", args)
-            return _assessment_response("jobquest_finalize_assessment", cli_response)
+            result = cli_response.get("result", cli_response)
+            if not isinstance(result, dict):
+                return _error("Assessment response was not an object.", "INVALID_RESPONSE")
+            if (
+                cli_response.get("ok") is not True
+                or result.get("ok") is False
+                or result.get("status") != "Completed"
+            ):
+                return _assessment_response("jobquest_finalize_assessment", cli_response)
+
+            try:
+                sync_response = _run_cli(
+                    "assessment.reporting_sync",
+                    {"run_id": args["run_id"]},
+                )
+                sync_result = sync_response.get("result", sync_response)
+                if not isinstance(sync_result, dict):
+                    sync_result = {
+                        "ok": False,
+                        "run_id": args["run_id"],
+                        "status": "FAILED",
+                        "error": {
+                            "code": "INVALID_SYNC_RESPONSE",
+                            "message": "Google Sheets sync returned a non-object response.",
+                        },
+                    }
+                elif sync_response.get("ok") is not True and sync_result.get("ok") is not False:
+                    sync_result = {
+                        "ok": False,
+                        "run_id": args["run_id"],
+                        "status": "FAILED",
+                        "error": {
+                            "code": "SHEETS_SYNC_FAILED",
+                            "message": "Google Sheets synchronization failed at the CLI boundary.",
+                        },
+                    }
+            except Exception as exc:
+                sync_result = {
+                    "ok": False,
+                    "run_id": args["run_id"],
+                    "status": "FAILED",
+                    "error": {
+                        "code": "SHEETS_SYNC_FAILED",
+                        "message": str(exc)[:500] or type(exc).__name__,
+                    },
+                }
+            result["reporting"] = sync_result
+            result["reporting_status"] = sync_result.get("status", "FAILED")
+            return json.dumps(
+                {"operation": "jobquest_finalize_assessment", **result},
+                ensure_ascii=False,
+            )
         except Exception:
-            return _error("An unexpected error occurred while finalizing assessment.")
+            return _error(
+                "An unexpected error occurred while finalizing assessment."
+            )
 
     return {
         "jobquest_search": jobquest_search,
@@ -556,7 +773,11 @@ def build_handlers(state):
         "jobquest_submit_resume": jobquest_submit_resume,
         "jobquest_prepare_assessment": jobquest_prepare_assessment,
         "jobquest_submit_assessment": jobquest_submit_assessment,
+        "jobquest_submit_continuation_assessment": (
+            jobquest_submit_continuation_assessment
+        ),
         "jobquest_assessment_status": jobquest_assessment_status,
+        "jobquest_database_health": jobquest_database_health,
         "jobquest_protect_historical_assessments": jobquest_protect_historical_assessments,
         "jobquest_finalize_assessment": jobquest_finalize_assessment,
     }

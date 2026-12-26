@@ -24,6 +24,7 @@ without network access.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -400,6 +401,117 @@ def save_gmail_token(
     return path
 
 
+def _normalize_credentials_expiry(credentials: Any) -> None:
+    """Make google-auth credentials use naive UTC expiry, as it expects."""
+
+    expiry = getattr(credentials, "expiry", None)
+    if isinstance(expiry, datetime) and expiry.tzinfo is not None:
+        try:
+            credentials.expiry = expiry.astimezone(timezone.utc).replace(tzinfo=None)
+        except Exception:  # noqa: BLE001 - leave the original value for validation
+            pass
+
+
+def _scope_set(value: Any) -> frozenset[str] | None:
+    if isinstance(value, str):
+        return frozenset(value.split())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return frozenset(str(item) for item in value)
+    return None
+
+
+def _granted_scopes_for_validation(
+    credentials: Any,
+    token_data: Mapping[str, Any],
+) -> Any:
+    granted = getattr(credentials, "granted_scopes", None)
+    if granted is not None:
+        return granted
+    token_scopes = token_data.get("scopes")
+    # If the original token itself has extra scopes, a refreshed object that
+    # only exposes requested scopes must not silently downgrade or hide them.
+    if _scope_set(token_scopes) != frozenset(GMAIL_REQUIRED_SCOPES):
+        return token_scopes
+    scopes = getattr(credentials, "scopes", None)
+    if scopes is not None and _scope_set(scopes) != _scope_set(token_scopes):
+        return scopes
+    return token_scopes
+
+
+def _validate_refreshed_credentials(
+    credentials: Any,
+    token_data: Mapping[str, Any],
+) -> None:
+    """Validate a completed refresh before persisting it.
+
+    A refresh response must grant exactly the two pilot scopes and must include
+    a usable access and refresh token.  The original token file is not touched
+    unless every check passes.
+    """
+
+    granted = _granted_scopes_for_validation(credentials, token_data)
+    if granted is None:
+        # google-auth leaves granted_scopes unset when the token response omits
+        # the scope field.  In that case the original scopes are unchanged.
+        granted = token_data.get("scopes")
+    # An explicitly empty granted_scopes list is not a fallback case: the
+    # authorization server granted no scopes, so the refresh must be rejected.
+    granted_scopes = _scope_set(granted)
+    if granted_scopes is None or granted_scopes != frozenset(GMAIL_REQUIRED_SCOPES):
+        missing = [
+            scope
+            for scope in GMAIL_REQUIRED_SCOPES
+            if scope not in (granted_scopes or frozenset())
+        ]
+        extra = sorted(
+            scope
+            for scope in (granted_scopes or frozenset())
+            if scope not in GMAIL_REQUIRED_SCOPES
+        )
+        details: list[str] = []
+        if missing:
+            details.append("missing " + ", ".join(missing))
+        if extra:
+            details.append("extra " + ", ".join(extra))
+        raise GmailScopeError(
+            "Gmail refresh response does not have the exact required scopes"
+            + (": " + "; ".join(details) if details else "")
+        )
+
+    access_token = getattr(credentials, "token", None)
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise GmailConfigError(
+            "Gmail refresh response did not include an access token"
+        )
+    refresh_token = getattr(credentials, "refresh_token", None)
+    if not isinstance(refresh_token, str) or not refresh_token.strip():
+        raise GmailConfigError(
+            "Gmail refresh response did not include a refresh token"
+        )
+
+    expiry = getattr(credentials, "expiry", None)
+    if isinstance(expiry, str):
+        try:
+            parsed_expiry = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise GmailConfigError(
+                "Gmail refresh response expiry is not a valid ISO timestamp"
+            ) from exc
+        if parsed_expiry.tzinfo is None:
+            parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
+        expiry = parsed_expiry.astimezone(timezone.utc).replace(tzinfo=None)
+    elif isinstance(expiry, datetime):
+        expiry = (
+            expiry.replace(tzinfo=None)
+            if expiry.tzinfo is None
+            else expiry.astimezone(timezone.utc).replace(tzinfo=None)
+        )
+    if expiry is not None and expiry <= datetime.now(timezone.utc).replace(
+        tzinfo=None
+    ):
+        raise GmailConfigError("Gmail credentials remain expired after refresh")
+
+
 def build_gmail_credentials(
     config: GmailTokenConfig,
     token_data: Mapping[str, Any],
@@ -424,6 +536,32 @@ def build_gmail_credentials(
 
     expiry = _gmail_token_expiry(token_data)
 
+    if refresh:
+        recorded_scopes = token_data.get("scopes")
+        if recorded_scopes is not None:
+            granted_scopes = _scope_set(recorded_scopes)
+            if granted_scopes != frozenset(GMAIL_REQUIRED_SCOPES):
+                missing = [
+                    scope
+                    for scope in GMAIL_REQUIRED_SCOPES
+                    if scope not in (granted_scopes or frozenset())
+                ]
+                extra = sorted(
+                    scope
+                    for scope in (granted_scopes or frozenset())
+                    if scope not in GMAIL_REQUIRED_SCOPES
+                )
+                details = []
+                if missing:
+                    details.append("missing " + ", ".join(missing))
+                if extra:
+                    details.append("extra " + ", ".join(extra))
+                raise GmailScopeError(
+                    "Gmail token scopes must be exactly gmail.send and "
+                    "gmail.readonly before refresh"
+                    + (": " + "; ".join(details) if details else "")
+                )
+
     credentials = Credentials(
         token=token_data.get("access_token"),
         refresh_token=token_data.get("refresh_token"),
@@ -433,12 +571,18 @@ def build_gmail_credentials(
         scopes=list(config.scopes),
         expiry=expiry,
     )
-    if refresh and credentials.expired and credentials.refresh_token:
+    if refresh and credentials.expired:
+        if not getattr(credentials, "refresh_token", None):
+            raise GmailConfigError(
+                "Gmail credentials are expired and no refresh token is available"
+            )
         if refresher is None:
             raise GmailConfigError(
                 "Gmail credentials are expired and no refresh function was supplied"
             )
         refresher(credentials)
+        _normalize_credentials_expiry(credentials)
+        _validate_refreshed_credentials(credentials, token_data)
         if getattr(credentials, "expired", False):
             raise GmailConfigError("Gmail credentials remain expired after refresh")
     return credentials
@@ -459,6 +603,48 @@ def _validate_scopes(credentials: Any, scopes: Sequence[str] | None = None) -> N
             "Gmail credentials are missing required scope(s): "
             + ", ".join(missing)
         )
+
+
+def _decode_base64_url(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _attachment_metadata(part: Mapping[str, Any]) -> dict[str, Any] | None:
+    filename = str(part.get("filename") or "")
+    if not filename:
+        return None
+    body = part.get("body")
+    body = body if isinstance(body, Mapping) else {}
+    data = body.get("data")
+    raw: bytes | None = None
+    if isinstance(data, str) and data:
+        try:
+            raw = _decode_base64_url(data)
+        except Exception:
+            raw = None
+    return {
+        "filename": filename,
+        "content_type": str(part.get("mimeType") or "application/octet-stream"),
+        "byte_length": len(raw) if raw is not None else body.get("size"),
+        "sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
+        "part_id": str(part.get("partId") or ""),
+    }
+
+
+def _collect_attachments(payload: Any) -> list[dict[str, Any]]:
+    attachments: list[dict[str, Any]] = []
+
+    def walk(part: Any) -> None:
+        if not isinstance(part, Mapping):
+            return
+        metadata = _attachment_metadata(part)
+        if metadata is not None:
+            attachments.append(metadata)
+        for child in part.get("parts") or []:
+            walk(child)
+
+    walk(payload)
+    return attachments
 
 
 class GmailApiSender:
@@ -539,6 +725,8 @@ class GmailApiSender:
                 from google.auth.transport.requests import Request
 
                 credentials.refresh(Request())
+                _normalize_credentials_expiry(credentials)
+                _validate_refreshed_credentials(credentials, token_data)
                 save_gmail_token(config, credentials, token_path=resolved_path)
 
             refresher = auto_refresher
@@ -691,7 +879,7 @@ class GmailApiSender:
             self._service()
             .users()
             .messages()
-            .get(userId="me", id=message_id, format="metadata")
+            .get(userId="me", id=message_id, format="full")
             .execute()
         )
         headers = {
@@ -703,10 +891,23 @@ class GmailApiSender:
         report_hash = headers.get("x-jobquest-report-hash", "")
         if not (send_id and run_id and report_hash):
             return None
-        return {
+        attachments = _collect_attachments(message.get("payload"))
+        xlsx_attachments = [
+            attachment
+            for attachment in attachments
+            if str(attachment.get("filename") or "").lower().endswith(".xlsx")
+        ]
+        attachment = (
+            xlsx_attachments[0]
+            if xlsx_attachments
+            else (attachments[0] if attachments else None)
+        )
+        result = {
             "status": "sent",
             "message_id": str(message.get("id") or message_id),
             "send_id": send_id,
             "run_id": run_id,
             "report_hash": report_hash,
+            "attachment": attachment,
         }
+        return result
